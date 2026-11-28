@@ -648,7 +648,8 @@ export const onDashboardMessageSent = functions
     try {
       // 1. Enviar para WhatsApp e registrar messageId para confirmação de entrega/leitura (✓✓ azul)
       let targetRecipient = chatId;
-      if (!/^(\d{10,15}|.+@lid)$/.test(chatId)) {
+      const isGroupChat = chatId.endsWith("-group") || chatId.includes("@g.us");
+      if (!/^(\d{10,15}|.+@lid|.+(-group|@g\.us))$/.test(chatId)) {
         const parentSnap = await db.collection("chat").doc(chatId).get();
         const savedPhone = String(parentSnap.data()?.phone || parentSnap.data()?.chatLid || "").trim();
         if (savedPhone) targetRecipient = savedPhone;
@@ -697,11 +698,13 @@ export const onDashboardMessageSent = functions
         });
       }
 
-      // 2. Tentar replicar para o App (se o usuário existir)
-      const usersSnapshot = await admin.firestore().collection("users")
-        .where("phone", "==", chatId)
-        .limit(1)
-        .get();
+      // 2. Tentar replicar para o App (apenas conversas individuais, nunca grupos)
+      const usersSnapshot = isGroupChat
+        ? { empty: true, docs: [] as admin.firestore.QueryDocumentSnapshot[] }
+        : await admin.firestore().collection("users")
+            .where("phone", "==", chatId)
+            .limit(1)
+            .get();
 
       if (!usersSnapshot.empty) {
         const userId = usersSnapshot.docs[0].id;
@@ -1089,18 +1092,119 @@ export const whatsappWebhook = functions.runWith({
       text || selectionId || mediaUrl || mediaIdToDownload || mediaType || messageData.media
     );
 
-    // Ignora grupos, eventos sem conteúdo ou ecos de mensagens enviadas pela própria API
-    if (!from || !hasAnyContent || isGroup || (fromMe && fromApi)) {
+    // Ignora eventos sem conteúdo ou ecos de mensagens enviadas pela própria API em conversas individuais
+    if (!from || !hasAnyContent || (!isGroup && fromMe && fromApi)) {
       const reason = !from
         ? "Sem remetente"
         : !hasAnyContent
         ? "Sem conteúdo"
-        : isGroup
-        ? "Mensagem de grupo"
         : "Eco de mensagem enviada via API (fromMe+fromApi)";
 
       console.log(`⏭️ Webhook ignorado. Motivo: ${reason} | From: ${from} | Tipo: ${rawType || mediaType || "text"}`);
       res.status(200).send("Ignored");
+      return;
+    }
+
+    // ─── Grupos do WhatsApp: sincroniza no Chat sem disparar bot/menu/Josué IA ───
+    if (isGroup) {
+      const rawGroupCandidate =
+        chatIdField.endsWith("-group") || chatIdField.includes("@g.us")
+          ? chatIdField
+          : from;
+      const canonicalGroupId = rawGroupCandidate.includes("@g.us")
+        ? rawGroupCandidate.replace(/@g\.us$/i, "-group")
+        : rawGroupCandidate.endsWith("-group")
+        ? rawGroupCandidate
+        : `${rawGroupCandidate.replace(/\D/g, "")}-group`;
+
+      if (!canonicalGroupId || canonicalGroupId === "-group" || canonicalGroupId.length < 10) {
+        res.status(200).send("Ignored invalid group");
+        return;
+      }
+
+      // Deduplicação para mensagens enviadas por nós (painel, celular ou disparo de O.S.)
+      if (fromMe) {
+        const dedupIds = [incomingMsgId, incomingZaapId].filter(Boolean);
+        for (const rawId of dedupIds) {
+          const key = sanitizeIndexKey(rawId);
+          if (!key) continue;
+          const existingIdx = await db.collection("zapi_message_index").doc(key).get();
+          if (existingIdx.exists) {
+            res.status(200).send("Group message already synced");
+            return;
+          }
+        }
+        if (incomingMsgId) {
+          const dupSnap = await db
+            .collection("chat")
+            .doc(canonicalGroupId)
+            .collection("mensagens")
+            .where("zapiMessageId", "==", incomingMsgId)
+            .limit(1)
+            .get()
+            .catch(() => null);
+          if (dupSnap && !dupSnap.empty) {
+            res.status(200).send("Group message already synced");
+            return;
+          }
+        }
+      }
+
+      const groupContent =
+        text ||
+        (mediaType === "image"
+          ? "📎 Foto"
+          : mediaType === "audio"
+          ? "🎵 Áudio"
+          : mediaType === "document"
+          ? `📄 ${fileNameToSave || "Documento"}`
+          : mediaType === "video"
+          ? "🎥 Vídeo"
+          : "📎 Mídia");
+
+      const groupName = contactChatName || "Grupo WhatsApp";
+      const rawParticipantPhone = String(
+        messageData.participantPhone || messageData.participant || ""
+      ).replace(/\D/g, "");
+      const participantLabel = fromMe
+        ? fromApi
+          ? "Painel AVL"
+          : "WhatsApp (Celular)"
+        : cleanSenderName ||
+          String(messageData.participantName || messageData.pushName || "").trim() ||
+          rawParticipantPhone ||
+          "Membro";
+      const groupPhoto = String(messageData.photo || "").trim() || null;
+
+      await logMessageToDashboard(
+        canonicalGroupId,
+        groupContent,
+        fromMe,
+        fromMe ? (fromApi ? "system" : "whatsapp_device") : "whatsapp",
+        groupName,
+        null,
+        mediaUrl,
+        mediaType,
+        {
+          fileName: fileNameToSave,
+          mimeType: mimeType || null,
+          duration: mediaDuration,
+          zapiMessageId: incomingMsgId || null,
+          zapiZaapId: incomingZaapId || null,
+          avatarUrl: groupPhoto,
+          userLabel: participantLabel,
+          clearUnread: fromMe && !fromApi,
+          isGroup: true,
+          senderPhone: rawParticipantPhone || null,
+          lastMessagePrefix: !fromMe && participantLabel ? `${participantLabel}: ` : undefined,
+          phoneValue: canonicalGroupId,
+        }
+      );
+
+      console.log(
+        `👥 [WA-GROUP] Sincronizado ${groupName} (${canonicalGroupId}) | por=${participantLabel} | fromMe=${fromMe}`
+      );
+      res.status(200).send("Group synced");
       return;
     }
 
@@ -1121,7 +1225,9 @@ export const whatsappWebhook = functions.runWith({
     const { apiKey: whapiApiKey, baseUrl: whapiBaseUrl } = getWhapiConfig();
     const ispfyService = new IspfyBackendService(ispfyHost, ispfyToken);
     const waService = new WhatsAppService(whapiBaseUrl, whapiApiKey);
-    const geminiApiKey = process.env.GEMINI_API_KEY;
+    const geminiApiKey = process.env.GEMINI_API_KEY?.trim();
+    const groqApiKey = process.env.GROQ_API_KEY?.trim();
+    const hasAiKey = Boolean(groqApiKey || geminiApiKey);
 
     // Resolve o ID canônico do chat no Firestore (unifica 9º dígito, DDI 55, campo phone e @lid)
     const resolvedTarget = await resolveCanonicalChatTarget({
@@ -1454,7 +1560,7 @@ export const whatsappWebhook = functions.runWith({
     // --- MODO JOSUÉ IA AUTÔNOMO (PER-CHAT OU GLOBAL SE LIGADO) ---
     const useJosueAutonomously =
       !selectionId &&
-      Boolean(geminiApiKey) &&
+      hasAiKey &&
       (chatData?.aiEnabled === true ||
         (automationsCfg?.josueAutoReply === true && chatData?.aiEnabled !== false));
 
@@ -1579,7 +1685,7 @@ export const whatsappWebhook = functions.runWith({
 
     if (selectionId) {
       finalIntent = selectionId === "opt_invoice" ? "request_invoice" : selectionId === "opt_support" ? "human_support" : selectionId === "opt_unlock" ? "trust_unlock" : "other";
-    } else if (finalIntent === "other" && geminiApiKey) {
+    } else if (finalIntent === "other" && hasAiKey) {
       const aiService = new AiService(geminiApiKey);
       const aiResult = await aiService.detectIntent(text || "");
       finalIntent = aiResult.intent;
@@ -1631,8 +1737,8 @@ export const whatsappWebhook = functions.runWith({
       await sessionRef.set({ pausedUntil: pauseUntil, state: "IDLE" }, { merge: true });
       console.log(`⏸️ Bot pausado por 1 hora para ${cleanPhone} (Intent: human_support)`);
     } else if (finalIntent === "other") {
-      if (geminiApiKey) {
-        console.log(`🤖 Chamando FAQ do Gemini para ${cleanPhone}...`);
+      if (hasAiKey) {
+        console.log(`🤖 Chamando FAQ IA (${groqApiKey ? "Groq" : "Gemini"}) para ${cleanPhone}...`);
         const aiService = new AiService(geminiApiKey);
         const faqResult = await aiService.answerGeneralQuestion(text || "", firstName);
         
@@ -1647,7 +1753,7 @@ export const whatsappWebhook = functions.runWith({
         } else {
           await waService.sendTextMessage(from, faqResult.response);
           await logMessageToDashboard(cleanPhone, faqResult.response, true, "system");
-          console.log(`✅ FAQ do Gemini respondido para ${cleanPhone}. Bot continua ativo.`);
+          console.log(`✅ FAQ IA respondido para ${cleanPhone}. Bot continua ativo.`);
         }
       } else {
         const msg = "Entendi. Vou te transferir para um de nossos especialistas. Aguarde um momento. 🎧";
@@ -1656,7 +1762,7 @@ export const whatsappWebhook = functions.runWith({
         
         const pauseUntil = admin.firestore.Timestamp.fromMillis(Date.now() + 3600000);
         await sessionRef.set({ pausedUntil: pauseUntil, state: "IDLE" }, { merge: true });
-        console.log(`⏸️ Bot pausado por 1 hora para ${cleanPhone} (Intent: other, Sem chave Gemini)`);
+        console.log(`⏸️ Bot pausado por 1 hora para ${cleanPhone} (Intent: other, Sem chave IA)`);
       }
     } else {
       console.log(`📋 Enviando menu de boas-vindas para ${cleanPhone}`);
@@ -1727,6 +1833,9 @@ interface DashboardMediaMeta {
   replyTo?: Record<string, unknown> | null;
   chatLid?: string | null;
   phoneValue?: string | null;
+  isGroup?: boolean;
+  senderPhone?: string | null;
+  lastMessagePrefix?: string;
 }
 
 const GENERIC_CONTACT_NAMES = new Set([
@@ -2026,19 +2135,25 @@ async function logMessageToDashboard(
     const chatRef = db.collection("chat").doc(cleanPhone);
     const serverTimestamp = admin.firestore.FieldValue.serverTimestamp();
 
+    const isGroupChat = Boolean(
+      mediaMeta?.isGroup || cleanPhone.endsWith("-group") || cleanPhone.includes("@g.us")
+    );
     const update: Record<string, any> = {
-      lastMessage: content,
+      lastMessage: mediaMeta?.lastMessagePrefix
+        ? `${mediaMeta.lastMessagePrefix}${content}`
+        : content,
       lastMessageTime: serverTimestamp,
       source: source === "whatsapp_device" ? "whatsapp" : source || (isAdmin ? "system" : "whatsapp"),
       updatedAt: serverTimestamp,
       phone: mediaMeta?.phoneValue || cleanPhone,
+      ...(isGroupChat ? { isGroup: true } : {}),
     };
 
     if (mediaMeta?.chatLid) {
       update.chatLid = mediaMeta.chatLid;
     }
 
-    if (mediaMeta?.avatarUrl && !isAdmin) {
+    if (mediaMeta?.avatarUrl && (!isAdmin || isGroupChat)) {
       update.avatar = mediaMeta.avatarUrl;
     }
 
@@ -2080,20 +2195,22 @@ async function logMessageToDashboard(
           safeIspfyName ||
           safeExistingName ||
           safeFirstName ||
-          "Cliente WhatsApp";
+          (isGroupChat ? "Grupo WhatsApp" : "Cliente WhatsApp");
       }
-      if (cliente?.id) {
+      if (!isGroupChat && cliente?.id) {
         update.ispfy_id = String(cliente.id);
         update.ixc_id = String(cliente.id);
       }
-      update.isOnline = true;
-    } else if (source === "whatsapp_device") {
-      // Ao responder pelo celular, zera não-lidas no painel e só define nome se a conversa ainda não tiver nome salvo
-      if (mediaMeta?.clearUnread !== false) {
+      if (!isGroupChat) {
+        update.isOnline = true;
+      }
+    } else if (source === "whatsapp_device" || isGroupChat) {
+      // Ao responder pelo celular (ou disparar em grupo via API), preserva nome do grupo/contato salvo
+      if (source === "whatsapp_device" && mediaMeta?.clearUnread !== false) {
         update.unreadCount = 0;
       }
       if (!hasLockedCustomName && (!existingChat.exists || isGenericContactName(existingName))) {
-        update.name = safeFirstName || "Cliente WhatsApp";
+        update.name = safeFirstName || (isGroupChat ? "Grupo WhatsApp" : "Cliente WhatsApp");
       }
       if (mediaMeta?.avatarUrl && (!existingChat.exists || !existingData.avatar)) {
         update.avatar = mediaMeta.avatarUrl;
@@ -2110,6 +2227,7 @@ async function logMessageToDashboard(
             ? "Josué IA"
             : "AVL Bot"
           : firstName || "Cliente"),
+      ...(mediaMeta?.senderPhone ? { senderPhone: mediaMeta.senderPhone } : {}),
       content,
       timestamp: serverTimestamp,
       isAdmin,

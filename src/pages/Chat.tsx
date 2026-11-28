@@ -30,6 +30,7 @@ import {
   RefreshCw,
   Check,
   UserCheck,
+  Users,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import PredefinedMessages from '@/components/PredefinedMessages';
@@ -137,13 +138,15 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
     clearActiveChat,
   } = useActiveChatClient();
   const [clients, setClients] = useState<Client[]>([]);
-  const [clientLimit, setClientLimit] = useState(40);
+  const [clientLimit, setClientLimit] = useState(80);
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
   const [selectedOnt, setSelectedOnt] = useState<SmartOltOnu | null>(null);
   const [editingContactName, setEditingContactName] = useState(false);
   const [contactNameDraft, setContactNameDraft] = useState('');
   const [savingContactName, setSavingContactName] = useState(false);
   const [syncingContactWa, setSyncingContactWa] = useState(false);
+  const [syncingGroups, setSyncingGroups] = useState(false);
+  const hasAutoSyncedGroupsRef = useRef(false);
   const handleOntResolved = useCallback((onu: SmartOltOnu | null) => {
     setSelectedOnt(onu);
   }, []);
@@ -186,7 +189,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [chatFilter, setChatFilter] = useState<
-    'all' | 'unread' | 'ai' | 'urgente' | 'suporte' | 'financeiro'
+    'all' | 'unread' | 'groups' | 'ai' | 'urgente' | 'suporte' | 'financeiro'
   >('all');
   const [suggestingAi, setSuggestingAi] = useState(false);
   const [showClientInfo, setShowClientInfo] = useState<boolean>(() =>
@@ -195,7 +198,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
 
   // Sincroniza o cliente selecionado no Chat com o contexto global (FAB de O.S., Sidebar e botão O.S.)
   useEffect(() => {
-    if (!selectedClient) {
+    if (!selectedClient || selectedClient.isGroup) {
       setActiveChat(null);
       return;
     }
@@ -214,7 +217,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
 
   // Fallback de resolução do cliente ISPFY quando a ficha lateral (ClientInfoCard) está oculta
   useEffect(() => {
-    if (!selectedClient || showClientInfo) return;
+    if (!selectedClient || selectedClient.isGroup || showClientInfo) return;
     const chatId = selectedClient.id;
     const cached = getCachedIspfyClient(chatId);
     if (cached) {
@@ -369,24 +372,35 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
       q,
       (snapshot) => {
         const clientsData: Client[] = snapshot.docs
-          .filter((docSnap) => docSnap.id.length <= 15)
+          .filter((docSnap) => {
+            const id = docSnap.id;
+            const data = docSnap.data();
+            const isGroupDoc =
+              Boolean(data.isGroup) || id.endsWith('-group') || id.includes('@g.us');
+            return isGroupDoc || id.length <= 15;
+          })
           .map((docSnap) => {
             const data = docSnap.data();
+            const isGroupDoc =
+              Boolean(data.isGroup) ||
+              docSnap.id.endsWith('-group') ||
+              docSnap.id.includes('@g.us');
             return {
               id: docSnap.id,
-              name: String(data.name || 'Cliente sem nome'),
-              avatar: String(data.avatar || data.name?.charAt(0) || 'C'),
+              name: String(data.name || (isGroupDoc ? 'Grupo WhatsApp' : 'Cliente sem nome')),
+              avatar: String(data.avatar || data.name?.charAt(0) || (isGroupDoc ? 'G' : 'C')),
               lastMessage: String(data.lastMessage || 'Nenhuma mensagem'),
               lastMessageTime: data.lastMessageTime?.toDate?.() || new Date(),
               unreadCount: Number(data.unreadCount || 0),
-              isOnline: Boolean(data.isOnline),
+              isOnline: Boolean(data.isOnline) && !isGroupDoc,
               phone: data.phone ? String(data.phone) : docSnap.id,
               source: data.source || 'whatsapp',
               tags: Array.isArray(data.tags) ? data.tags : [],
-              aiEnabled: Boolean(data.aiEnabled),
+              aiEnabled: Boolean(data.aiEnabled) && !isGroupDoc,
               protocol: data.protocol || undefined,
               customNameLocked: Boolean(data.customNameLocked),
               whatsappName: data.whatsappName ? String(data.whatsappName) : undefined,
+              isGroup: isGroupDoc,
             };
           })
           .sort((a, b) => b.lastMessageTime.getTime() - a.lastMessageTime.getTime());
@@ -470,6 +484,101 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
       .catch(() => undefined);
   }, [selectedClient]);
 
+  // Sincroniza grupos do WhatsApp (Z-API) para aparecerem no Chat (auto 1x na carga + botão manual)
+  const handleSyncWhatsAppGroups = useCallback(
+    async (silent = false) => {
+      if (syncingGroups) return;
+      setSyncingGroups(true);
+      try {
+        const groups = await whapiService.getGroups();
+        if (!groups || groups.length === 0) {
+          if (!silent) {
+            toast({
+              title: 'Nenhum grupo encontrado',
+              description: 'A instância Z-API não retornou grupos ativos no momento.',
+            });
+          }
+          return;
+        }
+
+        let syncedCount = 0;
+        await Promise.all(
+          groups.map(async (g) => {
+            const rawPhone = String(g.phone || '').trim();
+            if (!rawPhone) return;
+            const groupId = rawPhone.includes('@g.us')
+              ? rawPhone.replace(/@g\.us$/i, '-group')
+              : rawPhone;
+            const groupRef = doc(db, 'chat', groupId);
+            const snap = await getDoc(groupRef).catch(() => null);
+            const existing = snap?.exists() ? snap.data() || {} : null;
+
+            const parsedMs = Number(g.lastMessageTime);
+            const groupLastTime =
+              Number.isFinite(parsedMs) && parsedMs > 1_000_000_000
+                ? new Date(parsedMs < 10_000_000_000 ? parsedMs * 1000 : parsedMs)
+                : new Date(Date.now() - 12 * 60 * 60 * 1000);
+
+            if (!existing) {
+              await setDoc(
+                groupRef,
+                {
+                  name: g.name.trim() || 'Grupo WhatsApp',
+                  phone: groupId,
+                  source: 'whatsapp',
+                  isGroup: true,
+                  ...(g.photo ? { avatar: g.photo } : {}),
+                  lastMessage: 'Grupo do WhatsApp sincronizado',
+                  lastMessageTime: groupLastTime,
+                  unreadCount: 0,
+                },
+                { merge: true }
+              );
+              syncedCount++;
+            } else {
+              const patch: Record<string, unknown> = {
+                isGroup: true,
+                phone: groupId,
+              };
+              if (!existing.customNameLocked && g.name?.trim()) {
+                patch.name = g.name.trim();
+              }
+              if (g.photo && !isAvatarImageUrl(String(existing.avatar || ''))) {
+                patch.avatar = g.photo;
+              }
+              await setDoc(groupRef, patch, { merge: true });
+              syncedCount++;
+            }
+          })
+        );
+
+        if (!silent) {
+          toast({
+            title: 'Grupos sincronizados!',
+            description: `${syncedCount} grupo(s) do WhatsApp prontos no Chat.`,
+          });
+        }
+      } catch {
+        if (!silent) {
+          toast({
+            title: 'Erro ao sincronizar grupos',
+            description: 'Verifique se o WhatsApp (Z-API) está conectado.',
+            variant: 'destructive',
+          });
+        }
+      } finally {
+        setSyncingGroups(false);
+      }
+    },
+    [syncingGroups, toast]
+  );
+
+  useEffect(() => {
+    if (loading || hasAutoSyncedGroupsRef.current) return;
+    hasAutoSyncedGroupsRef.current = true;
+    void handleSyncWhatsAppGroups(true);
+  }, [loading, handleSyncWhatsAppGroups]);
+
   // 2. Listener de mensagens da conversa ativa
   const selectedClientId = selectedClient?.id ?? null;
 
@@ -543,7 +652,20 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
           })
           .reverse();
 
-        const response = await aiService.generateResponse(messages, client.name);
+        const cachedIspfy = getCachedIspfyClient(client.id);
+        const autoContextLines = [
+          client.phone ? `Telefone do contato: ${client.phone}` : '',
+          cachedIspfy
+            ? `Cliente identificado no ISPFY: ID=${cachedIspfy.id}, Nome=${cachedIspfy.nome_razao || cachedIspfy.razao || cachedIspfy.nome || client.name}, CPF/CNPJ=${cachedIspfy.cpf_cnpj || 'N/A'}, Bairro=${cachedIspfy.bairro || 'N/A'}, Cidade=${cachedIspfy.cidade || 'N/A'}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        const response = await aiService.generateResponse(messages, client.name, {
+          contextInfo: autoContextLines || undefined,
+          mode: 'autonomous',
+        });
         if (!response?.trim()) return;
 
         await addDoc(collection(db, 'chat', client.id, 'mensagens'), {
@@ -573,6 +695,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
       const prevClient = previousClientsRef.current.find((c) => c.id === client.id);
       if (
         prevClient &&
+        !client.isGroup &&
         client.lastMessageTime > prevClient.lastMessageTime &&
         client.unreadCount > 0
       ) {
@@ -587,7 +710,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
     });
 
     previousClientsRef.current = clients;
-  }, [clients, globalAiEnabled]);
+  }, [clients, globalAiEnabled, getCachedIspfyClient]);
 
   // Upload de arquivo para o Firebase Storage com progresso real
   const uploadFileToStorage = useCallback(
@@ -1337,13 +1460,38 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
     setSuggestingAi(true);
     try {
       const msgs = clientMessagesRef.current[current.id] || [];
-      const suggestion = await aiService.generateResponse(msgs.slice(-10), current.name);
-      if (suggestion?.trim()) {
+      const cachedIspfy = current.isGroup ? null : getCachedIspfyClient(current.id);
+      const contextLines = current.isGroup
+        ? [`Conversa em GRUPO do WhatsApp: "${current.name}".`]
+        : [
+            current.phone ? `Telefone do contato: ${current.phone}` : '',
+            current.protocol ? `Protocolo atual: ${current.protocol}` : '',
+            cachedIspfy
+              ? `Cliente identificado no ISPFY: ID=${cachedIspfy.id}, Nome=${cachedIspfy.nome_razao || cachedIspfy.razao || cachedIspfy.nome || current.name}, CPF/CNPJ=${cachedIspfy.cpf_cnpj || 'N/A'}, Bairro=${cachedIspfy.bairro || 'N/A'}, Cidade=${cachedIspfy.cidade || 'N/A'}`
+              : 'Cliente ainda não vinculado a um cadastro ISPFY na barra lateral.',
+          ];
+
+      const result = await aiService.generateResponseDetailed(
+        msgs.slice(-12),
+        current.name,
+        {
+          mode: 'copilot',
+          contextInfo: contextLines.filter(Boolean).join('\n') || undefined,
+        }
+      );
+
+      if (result.text?.trim()) {
+        const engineLabel =
+          result.provider === 'groq'
+            ? 'Groq IA'
+            : result.provider === 'gemini'
+              ? 'Gemini IA'
+              : 'IA';
         toast({
-          title: 'Sugestão IA pronta',
+          title: `Sugestão ${engineLabel} pronta`,
           description: 'Revise o texto e aperte Enter para enviar.',
         });
-        return suggestion.trim();
+        return result.text.trim();
       }
       return null;
     } catch {
@@ -1355,7 +1503,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
     } finally {
       setSuggestingAi(false);
     }
-  }, [toast]);
+  }, [getCachedIspfyClient, toast]);
 
   const expandImage = useCallback((url: string) => {
     setSelectedImageUrl(url);
@@ -1364,6 +1512,11 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
 
   const unreadChatsCount = useMemo(
     () => clients.reduce((acc, c) => (c.unreadCount > 0 ? acc + 1 : acc), 0),
+    [clients]
+  );
+
+  const groupsCount = useMemo(
+    () => clients.reduce((acc, c) => (c.isGroup ? acc + 1 : acc), 0),
     [clients]
   );
 
@@ -1378,6 +1531,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
         (c.protocol || '').toLowerCase().includes(q);
       if (!matchesSearch) return false;
       if (chatFilter === 'unread') return c.unreadCount > 0;
+      if (chatFilter === 'groups') return Boolean(c.isGroup);
       if (chatFilter === 'ai') return Boolean(c.aiEnabled);
       if (
         chatFilter === 'urgente' ||
@@ -1504,6 +1658,20 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                 <Button
                   variant="ghost"
                   size="icon"
+                  title="Sincronizar grupos do WhatsApp"
+                  disabled={syncingGroups}
+                  className="h-8 w-8 rounded-full text-teal-600 dark:text-teal-400 bg-teal-500/10 hover:bg-teal-500/20"
+                  onClick={() => void handleSyncWhatsAppGroups(false)}
+                >
+                  {syncingGroups ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Users className="w-4 h-4" />
+                  )}
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
                   title="Iniciar nova conversa WhatsApp"
                   className="h-8 w-8 rounded-full text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20"
                   onClick={() => setShowNewChatModal(true)}
@@ -1558,6 +1726,10 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                 [
                   { id: 'all', label: 'Todos' },
                   { id: 'unread', label: 'Não lidos' },
+                  {
+                    id: 'groups',
+                    label: groupsCount > 0 ? `Grupos (${groupsCount})` : 'Grupos',
+                  },
                   { id: 'ai', label: 'IA' },
                   { id: 'urgente', label: 'Urgente' },
                   { id: 'suporte', label: 'Suporte' },
@@ -1586,8 +1758,29 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                 Carregando conversas...
               </div>
             ) : filteredClients.length === 0 ? (
-              <div className="p-6 text-center text-xs text-muted-foreground">
-                Nenhuma conversa encontrada.
+              <div className="p-6 text-center text-xs text-muted-foreground space-y-2.5">
+                <p>
+                  {chatFilter === 'groups'
+                    ? 'Nenhum grupo do WhatsApp sincronizado ainda.'
+                    : 'Nenhuma conversa encontrada.'}
+                </p>
+                {chatFilter === 'groups' && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={syncingGroups}
+                    onClick={() => void handleSyncWhatsAppGroups(false)}
+                    className="h-8 text-xs rounded-xl gap-1.5"
+                  >
+                    {syncingGroups ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Users className="w-3.5 h-3.5 text-teal-500" />
+                    )}
+                    Sincronizar grupos agora
+                  </Button>
+                )}
               </div>
             ) : (
               filteredClients.map((client) => (
@@ -1756,19 +1949,28 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                       </div>
                     )}
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span
-                        className={`text-[10px] font-medium ${selectedClient.isOnline
-                            ? 'text-emerald-500'
-                            : 'text-muted-foreground'
-                          }`}
-                      >
-                        {selectedClient.isOnline ? 'Online' : 'WhatsApp'}
-                      </span>
-                      <span className="text-[10px] text-muted-foreground/60">•</span>
-                      <span className="text-[10px] text-muted-foreground font-mono truncate">
-                        {selectedClient.phone || selectedClient.id}
-                      </span>
-                      {selectedClient.protocol && (
+                      {selectedClient.isGroup ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-teal-600 dark:text-teal-400 bg-teal-500/10 px-1.5 py-0.5 rounded border border-teal-500/20">
+                          <Users className="w-2.5 h-2.5" />
+                          Grupo WhatsApp
+                        </span>
+                      ) : (
+                        <>
+                          <span
+                            className={`text-[10px] font-medium ${selectedClient.isOnline
+                                ? 'text-emerald-500'
+                                : 'text-muted-foreground'
+                              }`}
+                          >
+                            {selectedClient.isOnline ? 'Online' : 'WhatsApp'}
+                          </span>
+                          <span className="text-[10px] text-muted-foreground/60">•</span>
+                          <span className="text-[10px] text-muted-foreground font-mono truncate">
+                            {selectedClient.phone || selectedClient.id}
+                          </span>
+                        </>
+                      )}
+                      {selectedClient.protocol && !selectedClient.isGroup && (
                         <>
                           <span className="text-[10px] text-muted-foreground/60">•</span>
                           <span className="text-[10px] text-indigo-500 font-bold bg-indigo-500/10 px-1.5 py-0.5 rounded border border-indigo-500/20 font-mono">
@@ -1776,7 +1978,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                           </span>
                         </>
                       )}
-                      {selectedOnt && (() => {
+                      {selectedOnt && !selectedClient.isGroup && (() => {
                         const ontMeta = getOntStatusMeta(selectedOnt.status);
                         const rx =
                           selectedOnt.rx_power_numeric ?? selectedOnt.olt_rx_power_numeric ?? null;
@@ -1800,7 +2002,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0">
-                  {canAccessRoute('/ispfy/nova-os') && (
+                  {!selectedClient.isGroup && canAccessRoute('/ispfy/nova-os') && (
                     <Button
                       variant="outline"
                       size="sm"
@@ -1822,7 +2024,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                       O.S.
                     </Button>
                   )}
-                  {!selectedClient.protocol && (
+                  {!selectedClient.isGroup && !selectedClient.protocol && (
                     <Button
                       variant="outline"
                       size="sm"
@@ -1858,21 +2060,24 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                   >
                     <MailWarning className="w-4 h-4" />
                   </Button>
-                  <a
-                    href={`https://wa.me/${(selectedClient.phone || selectedClient.id).replace(/\D/g, '')}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title="Abrir no WhatsApp Web"
-                    className="hidden sm:inline-flex h-9 w-9 rounded-xl items-center justify-center text-muted-foreground hover:text-emerald-500 hover:bg-emerald-500/10 transition-colors"
-                  >
-                    <Phone className="w-4 h-4" />
-                  </a>
-                  <Button
-                    variant={showClientInfo ? 'secondary' : 'ghost'}
-                    size="icon"
-                    onClick={() => setShowClientInfo((prev) => !prev)}
-                    className={`h-9 w-9 rounded-xl transition-colors ${showClientInfo
-                        ? 'text-primary bg-primary/10 hover:bg-primary/15'
+                  {!selectedClient.isGroup && (
+                    <a
+                      href={`https://wa.me/${(selectedClient.phone || selectedClient.id).replace(/\D/g, '')}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="Abrir no WhatsApp Web"
+                      className="hidden sm:inline-flex h-9 w-9 rounded-xl items-center justify-center text-muted-foreground hover:text-emerald-500 hover:bg-emerald-500/10 transition-colors"
+                    >
+                      <Phone className="w-4 h-4" />
+                    </a>
+                  )}
+                  {!selectedClient.isGroup && (
+                    <Button
+                      variant={showClientInfo ? 'secondary' : 'ghost'}
+                      size="icon"
+                      onClick={() => setShowClientInfo((prev) => !prev)}
+                      className={`h-9 w-9 rounded-xl transition-colors ${showClientInfo
+                          ? 'text-primary bg-primary/10 hover:bg-primary/15'
                         : 'text-muted-foreground hover:text-foreground'
                       }`}
                     title={
@@ -1886,7 +2091,8 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                     ) : (
                       <PanelRight className="w-4 h-4" />
                     )}
-                  </Button>
+                    </Button>
+                  )}
                 </div>
               </div>
 
@@ -2001,6 +2207,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                       !message.isPrivate &&
                       !prevMsg!.isPrivate &&
                       Boolean(prevMsg!.fromMe) === Boolean(message.fromMe) &&
+                      (!selectedClient.isGroup || prevMsg!.user === message.user) &&
                       message.timestamp.getTime() - prevMsg!.timestamp.getTime() <
                       3 * 60 * 1000;
 
@@ -2008,6 +2215,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                       <ChatMessageBubble
                         key={message.id || index}
                         message={message}
+                        isGroupChat={Boolean(selectedClient.isGroup)}
                         showDayDivider={showDayDivider}
                         isGroupedWithPrev={isGroupedWithPrev}
                         isHighlighted={highlightedMsgId === message.id}
@@ -2080,7 +2288,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
         </div>
 
         {/* Coluna Direita — Painel 360° reorganizável por arrastar e soltar */}
-        {selectedClient && showClientInfo && (
+        {selectedClient && !selectedClient.isGroup && showClientInfo && (
           <>
             <div
               className="xl:hidden fixed inset-0 bg-black/40 backdrop-blur-[2px] z-30"

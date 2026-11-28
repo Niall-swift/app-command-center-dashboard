@@ -790,7 +790,7 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
               disabled={suggestingAi || uploadingMedia}
               className="h-10 w-10 rounded-xl shrink-0 text-indigo-500 hover:bg-indigo-500/10"
               onClick={() => void handleAiClick()}
-              title="Copiloto IA: sugerir resposta com base na conversa"
+              title="Copiloto IA (Groq): sugerir resposta com base na conversa"
             >
               {suggestingAi ? (
                 <Loader2 className="w-4 h-4 animate-spin" />

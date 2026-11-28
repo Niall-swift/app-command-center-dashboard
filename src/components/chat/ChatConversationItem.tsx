@@ -1,6 +1,6 @@
 import React from 'react';
 import { format } from 'date-fns';
-import { Bot } from 'lucide-react';
+import { Bot, Users } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import type { Client } from '@/types/dashboard';
@@ -44,14 +44,24 @@ const ChatConversationItemInner: React.FC<ChatConversationItemProps> = ({
                 decoding="async"
               />
             )}
-            <AvatarFallback className="bg-primary/10 text-primary font-bold text-xs">
-              {client.name.substring(0, 2).toUpperCase()}
+            <AvatarFallback
+              className={
+                client.isGroup
+                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-bold text-xs'
+                  : 'bg-primary/10 text-primary font-bold text-xs'
+              }
+            >
+              {client.isGroup ? (
+                <Users className="w-4 h-4" />
+              ) : (
+                client.name.substring(0, 2).toUpperCase()
+              )}
             </AvatarFallback>
           </Avatar>
-          {client.isOnline && (
+          {client.isOnline && !client.isGroup && (
             <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-500 border-2 border-card rounded-full" />
           )}
-          {client.aiEnabled && (
+          {client.aiEnabled && !client.isGroup && (
             <div
               className="absolute -top-1 -right-1 bg-indigo-600 text-white p-0.5 rounded-full border border-card shadow-sm"
               title="IA Ativa"
@@ -64,12 +74,17 @@ const ChatConversationItemInner: React.FC<ChatConversationItemProps> = ({
         <div className="flex-1 min-w-0">
           <div className="flex items-center justify-between mb-0.5 gap-1">
             <h4 className="font-bold text-sm text-foreground truncate flex items-center gap-1.5">
-              {client.name}
-              {client.source === 'whatsapp' && (
-                <Badge className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-none text-[9px] h-3.5 px-1 font-bold">
+              <span className="truncate">{client.name}</span>
+              {client.isGroup ? (
+                <Badge className="bg-teal-500/15 text-teal-700 dark:text-teal-300 border-none text-[9px] h-4 px-1.5 font-bold inline-flex items-center gap-0.5 shrink-0">
+                  <Users className="w-2.5 h-2.5" />
+                  Grupo
+                </Badge>
+              ) : client.source === 'whatsapp' ? (
+                <Badge className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-none text-[9px] h-3.5 px-1 font-bold shrink-0">
                   WA
                 </Badge>
-              )}
+              ) : null}
             </h4>
             <span
               className={`text-[10px] shrink-0 font-mono ${
@@ -136,5 +151,6 @@ export const ChatConversationItem = React.memo(
     prev.client.isOnline === next.client.isOnline &&
     prev.client.aiEnabled === next.client.aiEnabled &&
     prev.client.source === next.client.source &&
+    prev.client.isGroup === next.client.isGroup &&
     (prev.client.tags?.join(',') || '') === (next.client.tags?.join(',') || '')
 );

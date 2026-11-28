@@ -43,6 +43,8 @@ import {
 } from 'lucide-react';
 import { ispfyService } from '@/services/ispfy/ispfyService';
 import { whapiService } from '@/services/whapi/whapiService';
+import { sendInvoicePdfToWhatsApp } from '@/utils/invoicePdfGenerator';
+import { formatInvoiceDueDateBr } from '@/utils/invoiceHelpers';
 import type {
   ISPFYBandwidthSummary30d,
   ISPFYClienteData,
@@ -711,65 +713,86 @@ function ClientInfoCardInner({
   };
 
   const handleSendBoletoPdf = async (f: ISPFYFaturaData) => {
+    const invoiceId = String(f.id || '').trim();
+    const dueBr = formatInvoiceDueDateBr(f.data_vencimento);
+    const fileName = `Fatura_AVL_${invoiceId || 'boleto'}.pdf`;
+    const caption = `📄 Fatura AVL Telecom — R$ ${f.valor || '0,00'} (Venc. ${dueBr})`;
+
     try {
-      toast.loading('Obtendo PDF/Link do boleto...', { id: 'link-task' });
-      const cpf = ispfyData?.cpf_cnpj || ispfyData?.cnpj_cpf;
-      let paymentLink = ispfyService.extractHttpLinkFromInvoiceRecord(f);
-      if (!paymentLink && f.id) {
-        const res = await ispfyService.getBoletoPdf(f.id, cpf).catch(() => null);
-        if (res?.url && /^https?:\/\//i.test(res.url)) {
-          paymentLink = res.url;
-        }
-      }
-      if (!paymentLink) {
-        toast.error('Link/PDF não disponível nesta fatura.', { id: 'link-task' });
-        return;
-      }
+      toast.loading('Gerando e enviando fatura em PDF...', { id: 'link-task' });
+      const fallbackUrl = ispfyService.extractHttpLinkFromInvoiceRecord(f) || undefined;
 
-      navigator.clipboard?.writeText(paymentLink).catch(() => undefined);
-
-      if (paymentLink.toLowerCase().includes('.pdf') && destinationPhone) {
-        const docRes = await whapiService.sendDocument({
-          to: destinationPhone,
-          document: paymentLink,
-          fileName: `Fatura_AVL_${f.id || 'boleto'}.pdf`,
-          caption: `📄 Boleto AVL Telecom — R$ ${f.valor} (Venc. ${f.data_vencimento})`,
-          extension: 'pdf',
+      if (invoiceId && destinationPhone) {
+        const pdfRes = await sendInvoicePdfToWhatsApp({
+          invoiceId,
+          phone: destinationPhone,
+          chatId: clientId,
+          fileName,
+          caption,
+          fallbackUrl,
         });
-        if (docRes.sent) {
+
+        if (pdfRes.sent) {
           await addDoc(collection(db, 'chat', clientId, 'mensagens'), {
             user: 'Admin',
-            content: `📄 Boleto AVL Telecom — R$ ${f.valor} (Venc. ${f.data_vencimento})`,
+            content: caption,
             timestamp: new Date(),
             isAdmin: true,
             skipWhatsappSync: true,
             source: 'app',
             mediaType: 'document',
-            mediaUrl: paymentLink,
-            mediaName: `Fatura_AVL_${f.id || 'boleto'}.pdf`,
-            zapiMessageId: docRes.id || null,
+            mediaUrl: pdfRes.storageUrl || fallbackUrl || null,
+            mediaName: pdfRes.fileName,
+            mediaMimeType: 'application/pdf',
+            zapiMessageId: pdfRes.id || null,
             deliveryStatus: 'SENT',
           }).catch(() => undefined);
           await setDoc(
             doc(db, 'chat', clientId),
             {
-              lastMessage: `📄 Fatura_AVL_${f.id || 'boleto'}.pdf`,
+              lastMessage: `📄 ${pdfRes.fileName}`,
               lastMessageTime: new Date(),
             },
             { merge: true }
           ).catch(() => undefined);
-          toast.success('PDF do boleto enviado como documento no WhatsApp!', { id: 'link-task' });
+
+          toast.success('Fatura em PDF enviada como documento no WhatsApp!', { id: 'link-task' });
           return;
         }
+
+        // Fallback para link/linha digitável apenas se o envio do PDF falhar de fato
+        const cpf = ispfyData?.cpf_cnpj || ispfyData?.cnpj_cpf;
+        let paymentLink = fallbackUrl || '';
+        if (!paymentLink) {
+          const res = await ispfyService.getBoletoPdf(invoiceId, cpf).catch(() => null);
+          if (res?.url && /^https?:\/\//i.test(res.url)) {
+            paymentLink = res.url;
+          }
+        }
+        if (paymentLink && onSendMessage) {
+          navigator.clipboard?.writeText(paymentLink).catch(() => undefined);
+          const message = `🔗 *Link da Fatura*\n\n💰 *Valor:* R$ ${f.valor}\n📅 *Vencimento:* ${dueBr}\n\nPara pagar, acesse o link abaixo:\n${paymentLink}`;
+          onSendMessage(message);
+          toast.warning(
+            `Não foi possível anexar o PDF (${pdfRes.error || 'erro Z-API'}) — link enviado como alternativa.`,
+            { id: 'link-task' }
+          );
+          return;
+        }
+
+        toast.error(pdfRes.error || 'Não foi possível enviar o PDF desta fatura.', {
+          id: 'link-task',
+        });
+        return;
       }
 
-      if (onSendMessage) {
-        const message = `🔗 *Link de Pagamento*\n\n💰 *Valor:* R$ ${f.valor}\n📅 *Vencimento:* ${f.data_vencimento}\n\nPara pagar, acesse o link abaixo:\n${paymentLink}`;
-        onSendMessage(message);
-        toast.success('Link enviado e copiado!', { id: 'link-task' });
-      }
-    } catch {
-      toast.error('Erro ao enviar boleto.', { id: 'link-task' });
+      toast.error('Fatura sem ID ou telefone de destino indisponível.', { id: 'link-task' });
+    } catch (err) {
+      console.error('Erro ao enviar PDF da fatura:', err);
+      toast.error(
+        err instanceof Error ? err.message : 'Erro ao gerar/enviar o PDF da fatura.',
+        { id: 'link-task' }
+      );
     }
   };
 

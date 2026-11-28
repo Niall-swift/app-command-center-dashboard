@@ -315,6 +315,109 @@ export class WhapiService {
     }
   }
 
+  async fetchInvoicePdf(params: {
+    invoiceId: string;
+    fileName?: string;
+    fallbackUrl?: string;
+  }): Promise<{
+    success: boolean;
+    mode?: 'pdf' | 'html';
+    pdfBase64?: string;
+    html?: string;
+    pdfDisabledInIspfy?: boolean;
+    fileName?: string;
+    error?: string;
+  }> {
+    try {
+      const res = await this.callZapiProxy<{
+        success?: boolean;
+        mode?: 'pdf' | 'html';
+        pdfBase64?: string;
+        html?: string;
+        pdfDisabledInIspfy?: boolean;
+        fileName?: string;
+        error?: string;
+      }>({
+        action: 'fetch_invoice_pdf',
+        invoiceId: String(params.invoiceId),
+        fileName: params.fileName,
+        fallbackUrl: params.fallbackUrl,
+      });
+      return {
+        success: Boolean(res.success),
+        mode: res.mode,
+        pdfBase64: res.pdfBase64,
+        html: res.html,
+        pdfDisabledInIspfy: res.pdfDisabledInIspfy,
+        fileName: res.fileName,
+        error: res.error,
+      };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Erro ao obter PDF da fatura',
+      };
+    }
+  }
+
+  async sendInvoicePdf(params: {
+    invoiceId: string;
+    to: string;
+    chatId?: string;
+    fileName?: string;
+    caption?: string;
+    fallbackUrl?: string;
+  }): Promise<{
+    success: boolean;
+    sent: boolean;
+    id?: string;
+    storageUrl?: string | null;
+    needsHtmlRender?: boolean;
+    html?: string;
+    pdfDisabledInIspfy?: boolean;
+    fileName?: string;
+    error?: string;
+  }> {
+    try {
+      const res = await this.callZapiProxy<{
+        success?: boolean;
+        sent?: boolean;
+        id?: string;
+        storageUrl?: string | null;
+        needsHtmlRender?: boolean;
+        html?: string;
+        pdfDisabledInIspfy?: boolean;
+        fileName?: string;
+        error?: string;
+      }>({
+        action: 'send_invoice_pdf',
+        invoiceId: String(params.invoiceId),
+        phone: this.formatPhoneNumber(params.to),
+        chatId: params.chatId,
+        fileName: params.fileName,
+        caption: params.caption,
+        fallbackUrl: params.fallbackUrl,
+      });
+      return {
+        success: Boolean(res.success),
+        sent: Boolean(res.sent),
+        id: res.id,
+        storageUrl: res.storageUrl ?? null,
+        needsHtmlRender: Boolean(res.needsHtmlRender),
+        html: res.html,
+        pdfDisabledInIspfy: Boolean(res.pdfDisabledInIspfy),
+        fileName: res.fileName,
+        error: res.error,
+      };
+    } catch (error) {
+      return {
+        success: false,
+        sent: false,
+        error: error instanceof Error ? error.message : 'Erro ao enviar PDF da fatura',
+      };
+    }
+  }
+
   async sendLocation(params: {
     to: string;
     latitude: number;

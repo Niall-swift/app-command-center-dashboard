@@ -104,4 +104,5 @@ export interface Client {
   rouletteEnabled?: boolean;
   customNameLocked?: boolean;
   whatsappName?: string;
+  isGroup?: boolean;
 }

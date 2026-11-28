@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, WebContentsView, ipcMain, session, shell, webContents } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -154,27 +154,73 @@ function notifyRequestBoundsSync() {
   mainWindow.webContents.send('ispfy:requestSync');
 }
 
-const MIN_ZOOM_FACTOR = 0.6;
-const MAX_ZOOM_FACTOR = 1.6;
+const MIN_ZOOM_FACTOR = 0.5;
+const MAX_ZOOM_FACTOR = 1.8;
 const ZOOM_STEP = 0.1;
+
+function clampZoomFactor(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return 1;
+  return Math.min(MAX_ZOOM_FACTOR, Math.max(MIN_ZOOM_FACTOR, Math.round(num * 100) / 100));
+}
+
+function getAllIspfyWebContents() {
+  return webContents
+    .getAllWebContents()
+    .filter((wc) => !wc.isDestroyed() && wc.getType() === 'webview');
+}
+
+function notifyZoomChanged(wc, factor) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (wc === mainWindow.webContents) {
+    mainWindow.webContents.send('window:zoomChanged', factor);
+  } else {
+    mainWindow.webContents.send('ispfy:zoomChanged', factor);
+  }
+}
+
+function setWebContentsZoomFactor(wc, factor) {
+  if (!wc || wc.isDestroyed()) return 1;
+  const next = clampZoomFactor(factor);
+  wc.setZoomFactor(next);
+  notifyZoomChanged(wc, next);
+  return next;
+}
+
+function resetAllZooms() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    setWebContentsZoomFactor(mainWindow.webContents, 1);
+  }
+  getAllIspfyWebContents().forEach((wc) => setWebContentsZoomFactor(wc, 1));
+  if (ispfyView && !ispfyView.webContents.isDestroyed()) {
+    setWebContentsZoomFactor(ispfyView.webContents, 1);
+  }
+  notifyRequestBoundsSync();
+  return 1;
+}
 
 function adjustWebContentsZoom(wc, direction) {
   if (!wc || wc.isDestroyed()) return 1;
   if (direction === 0) {
-    wc.setZoomFactor(1);
-    return 1;
+    return resetAllZooms();
   }
   const current = wc.getZoomFactor() || 1;
-  const next = Math.min(
-    MAX_ZOOM_FACTOR,
-    Math.max(MIN_ZOOM_FACTOR, Math.round((current + direction * ZOOM_STEP) * 100) / 100)
-  );
+  const next = clampZoomFactor(current + direction * ZOOM_STEP);
   wc.setZoomFactor(next);
+  notifyZoomChanged(wc, next);
   return next;
 }
 
 function attachZoomShortcuts(wc) {
   if (!wc || wc.isDestroyed()) return;
+
+  // Captura Ctrl + Scroll / pinch nativo do Chromium quando disparado no WebContents
+  wc.on('zoom-changed', (_event, zoomDirection) => {
+    const dir = zoomDirection === 'in' ? 1 : -1;
+    adjustWebContentsZoom(wc, dir);
+    notifyRequestBoundsSync();
+  });
+
   wc.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown' || !(input.control || input.meta) || input.alt) return;
     const key = String(input.key || '');
@@ -196,8 +242,7 @@ function attachZoomShortcuts(wc) {
       notifyRequestBoundsSync();
     } else if (isZoomReset) {
       event.preventDefault();
-      adjustWebContentsZoom(wc, 0);
-      notifyRequestBoundsSync();
+      resetAllZooms();
     }
   });
 }
@@ -249,7 +294,7 @@ function createMainWindow() {
 
   // Segurança obrigatória do Electron para <webview>: permite SOMENTE o ISPFY oficial da AVL
   mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
-    delete webPreferences.preload;
+    webPreferences.preload = path.join(__dirname, 'webview-preload.cjs');
     webPreferences.nodeIntegration = false;
     webPreferences.contextIsolation = true;
     webPreferences.sandbox = true;
@@ -369,6 +414,56 @@ ipcMain.handle('window:adjustZoom', (_event, direction) => {
   const next = adjustWebContentsZoom(mainWindow.webContents, dir);
   notifyRequestBoundsSync();
   return next;
+});
+
+ipcMain.handle('window:setZoom', (_event, factor) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return 1;
+  const next = setWebContentsZoomFactor(mainWindow.webContents, factor);
+  notifyRequestBoundsSync();
+  return next;
+});
+
+ipcMain.handle('window:getZoom', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return 1;
+  return mainWindow.webContents.getZoomFactor() || 1;
+});
+
+ipcMain.handle('window:resetAllZoom', () => {
+  return resetAllZooms();
+});
+
+ipcMain.on('webview:wheelZoom', (event, direction) => {
+  const dir = Number(direction) || 0;
+  if (!event.sender || event.sender.isDestroyed()) return;
+  adjustWebContentsZoom(event.sender, dir);
+  notifyRequestBoundsSync();
+});
+
+ipcMain.handle('ispfy:adjustZoom', (_event, direction) => {
+  const dir = Number(direction) || 0;
+  const targets = getAllIspfyWebContents();
+  if (ispfyView && !ispfyView.webContents.isDestroyed()) {
+    targets.push(ispfyView.webContents);
+  }
+  if (targets.length === 0) return 1;
+  let last = 1;
+  targets.forEach((wc) => {
+    last = adjustWebContentsZoom(wc, dir);
+  });
+  return last;
+});
+
+ipcMain.handle('ispfy:setZoom', (_event, factor) => {
+  const targets = getAllIspfyWebContents();
+  if (ispfyView && !ispfyView.webContents.isDestroyed()) {
+    targets.push(ispfyView.webContents);
+  }
+  if (targets.length === 0) return clampZoomFactor(factor);
+  let last = 1;
+  targets.forEach((wc) => {
+    last = setWebContentsZoomFactor(wc, factor);
+  });
+  return last;
 });
 
 // IPC da ponte nativa ISPFY WebView
@@ -509,6 +604,9 @@ app.on('second-instance', () => {
 });
 
 app.whenReady().then(() => {
+  // Remove o menu padrão do Electron para impedir que os aceleradores nativos (CmdOrCtrl+- / Plus)
+  // conflitem com teclado ABNT2 ou com o zoom interno do <webview> do ISPFY.
+  Menu.setApplicationMenu(null);
   createMainWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

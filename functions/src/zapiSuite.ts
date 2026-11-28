@@ -1,8 +1,10 @@
 import * as functions from "firebase-functions/v1";
 import * as admin from "firebase-admin";
 import axios, { AxiosInstance } from "axios";
+import { randomUUID } from "crypto";
 import { verifyAuth } from "./config/auth";
 import { getWhapiConfig } from "./config/env";
+import { IspfyBackendService } from "./ispfyBackendService";
 
 if (admin.apps.length === 0) {
   admin.initializeApp();
@@ -322,38 +324,57 @@ export async function sendZapiDocument(params: {
   if (!formattedPhone) {
     return { sent: false, error: "Telefone inválido." };
   }
+  if (!params.document || !String(params.document).trim()) {
+    return { sent: false, error: "Conteúdo do documento ausente." };
+  }
 
   const ext = (params.extension || "pdf").replace(/[^a-z0-9]/gi, "").toLowerCase() || "pdf";
   const payload = {
     phone: formattedPhone,
-    document: params.document,
+    document: params.document.trim(),
     fileName: params.fileName || `documento_avl.${ext}`,
     ...(params.caption ? { caption: params.caption } : {}),
   };
 
-  try {
-    const resp = await client.post(`/send-document/${ext}`, payload, { timeout: 45000 });
+  const reqOpts = {
+    timeout: 90000,
+    maxBodyLength: Infinity,
+    maxContentLength: Infinity,
+  };
+
+  const checkZapiResp = (respData: any) => {
+    if (respData?.error || respData?.status === "error") {
+      throw new Error(String(respData?.message || respData?.error || "Z-API recusou o documento."));
+    }
     return {
       sent: true,
-      id: resp.data?.messageId || resp.data?.id,
-      zaapId: resp.data?.zaapId,
-      data: resp.data,
+      id: respData?.messageId || respData?.id || respData?.zaapId,
+      zaapId: respData?.zaapId,
+      data: respData,
     };
-  } catch {
+  };
+
+  try {
+    const resp = await client.post(`/send-document/${ext}`, payload, reqOpts);
+    return checkZapiResp(resp.data);
+  } catch (firstErr: unknown) {
+    console.warn(
+      `[zapiSuite] Falha em /send-document/${ext}, tentando fallback /send-document:`,
+      axios.isAxiosError(firstErr) ? firstErr.response?.data || firstErr.message : firstErr
+    );
     try {
-      const resp = await client.post("/send-document", payload, { timeout: 45000 });
-      return {
-        sent: true,
-        id: resp.data?.messageId || resp.data?.id,
-        zaapId: resp.data?.zaapId,
-        data: resp.data,
-      };
+      const resp = await client.post("/send-document", payload, reqOpts);
+      return checkZapiResp(resp.data);
     } catch (err: unknown) {
+      const errMsg = axios.isAxiosError(err)
+        ? String(err.response?.data?.message || err.response?.data?.error || err.message)
+        : err instanceof Error
+        ? err.message
+        : "Erro ao enviar documento.";
+      console.error("[zapiSuite] Erro definitivo ao enviar documento:", errMsg);
       return {
         sent: false,
-        error: axios.isAxiosError(err)
-          ? err.response?.data?.message || err.message
-          : "Erro ao enviar documento.",
+        error: errMsg,
       };
     }
   }
@@ -487,7 +508,7 @@ export async function deleteZapiMessage(params: {
  * documentos PDF, localização de campo e grupos.
  */
 export const zapiToolActions = functions
-  .runWith({ memory: "256MB", timeoutSeconds: 60 })
+  .runWith({ memory: "512MB", timeoutSeconds: 90 })
   .https.onCall(async (data, context) => {
     verifyAuth(context);
     const action = String(data?.action || "").trim();
@@ -626,6 +647,116 @@ export const zapiToolActions = functions
           extension: data?.extension ? String(data.extension) : "pdf",
         });
         return { success: res.sent, ...res };
+      }
+
+      if (action === "fetch_invoice_pdf") {
+        const invoiceId = String(data?.invoiceId || "").trim();
+        const fallbackUrl = data?.fallbackUrl ? String(data.fallbackUrl).trim() : undefined;
+        const fileName = String(data?.fileName || `Fatura_AVL_${invoiceId || "boleto"}.pdf`);
+        if (!invoiceId) {
+          throw new functions.https.HttpsError("invalid-argument", "invoiceId é obrigatório.");
+        }
+
+        const ispfy = new IspfyBackendService();
+        const result = await ispfy.obterBoletoPdfOuHtml(invoiceId, fallbackUrl);
+        if (result.kind === "pdf") {
+          return {
+            success: true,
+            mode: "pdf",
+            pdfBase64: result.buffer.toString("base64"),
+            fileName,
+          };
+        }
+        if (result.kind === "html") {
+          return {
+            success: true,
+            mode: "html",
+            html: result.html,
+            pdfDisabledInIspfy: result.pdfDisabledInIspfy,
+            fileName,
+          };
+        }
+        return {
+          success: false,
+          error: result.error,
+        };
+      }
+
+      if (action === "send_invoice_pdf") {
+        const invoiceId = String(data?.invoiceId || "").trim();
+        const phone = String(data?.phone || "").trim();
+        const chatId = String(data?.chatId || phone || "faturas").replace(/[^a-zA-Z0-9_-]/g, "");
+        const fallbackUrl = data?.fallbackUrl ? String(data.fallbackUrl).trim() : undefined;
+        const fileName = String(data?.fileName || `Fatura_AVL_${invoiceId || "boleto"}.pdf`);
+        const caption = data?.caption ? String(data.caption) : undefined;
+
+        if (!invoiceId || !phone) {
+          throw new functions.https.HttpsError(
+            "invalid-argument",
+            "invoiceId e phone são obrigatórios."
+          );
+        }
+
+        const ispfy = new IspfyBackendService();
+        const result = await ispfy.obterBoletoPdfOuHtml(invoiceId, fallbackUrl);
+
+        if (result.kind === "pdf") {
+          let storageUrl: string | null = null;
+          try {
+            const bucket = admin.storage().bucket("avl-telecom.appspot.com");
+            const token = randomUUID();
+            const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 100);
+            const filePath = `chat/${chatId}/${Date.now()}_${safeName}`;
+            await bucket.file(filePath).save(result.buffer, {
+              metadata: {
+                contentType: "application/pdf",
+                cacheControl: "public, max-age=604800",
+                metadata: { firebaseStorageDownloadTokens: token },
+              },
+            });
+            storageUrl = `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/${encodeURIComponent(
+              filePath
+            )}?alt=media&token=${token}`;
+          } catch (storageErr) {
+            console.warn("[zapiSuite] Aviso ao salvar PDF no Storage:", storageErr);
+          }
+
+          const dataUri = `data:application/pdf;base64,${result.buffer.toString("base64")}`;
+          const docRes = await sendZapiDocument({
+            phone,
+            document: dataUri,
+            fileName,
+            caption,
+            extension: "pdf",
+          });
+          return {
+            success: docRes.sent,
+            sent: docRes.sent,
+            id: docRes.id,
+            zaapId: docRes.zaapId,
+            storageUrl,
+            fileName,
+            source: "ispfy_native_pdf",
+            error: docRes.error,
+          };
+        }
+
+        if (result.kind === "html") {
+          return {
+            success: true,
+            sent: false,
+            needsHtmlRender: true,
+            html: result.html,
+            pdfDisabledInIspfy: result.pdfDisabledInIspfy,
+            fileName,
+          };
+        }
+
+        return {
+          success: false,
+          sent: false,
+          error: result.error,
+        };
       }
 
       if (action === "send_location") {
@@ -772,6 +903,7 @@ export const zapiToolActions = functions
               name: String(g.name).trim(),
               unread: String(g.unread || g.messagesUnread || "0"),
               lastMessageTime: String(g.lastMessageTime || ""),
+              photo: String(g.profileThumbnail || g.photo || g.image || "").trim() || null,
             })),
         };
       }

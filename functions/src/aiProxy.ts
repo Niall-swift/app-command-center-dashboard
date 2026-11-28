@@ -4,6 +4,13 @@ import { GoogleGenerativeAI, SchemaType } from "@google/generative-ai";
 import { verifyAuth } from "./config/auth";
 import { getIspfyConfig } from "./config/env";
 import { IspfyBackendService } from "./ispfyBackendService";
+import {
+  groqChatCompletion,
+  hasGroqConfigured,
+  sanitizeGroqReplyText,
+  type GroqChatMessage,
+  type GroqToolDefinition,
+} from "./services/groqClient";
 
 if (admin.apps.length === 0) {
   admin.initializeApp();
@@ -20,15 +27,18 @@ interface CopyTaskSpec {
   buildPrompt: (payload: Record<string, any>) => string;
 }
 
-function requireGeminiKey(): string {
+function getOptionalGeminiKey(): string | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
+  return apiKey && apiKey.length > 10 ? apiKey : null;
+}
+
+function requireAnyAiProvider(): void {
+  if (!hasGroqConfigured() && !getOptionalGeminiKey()) {
     throw new functions.https.HttpsError(
       "failed-precondition",
-      "GEMINI_API_KEY não configurada nos Secrets do Firebase Functions."
+      "Nenhuma chave de IA configurada no servidor (GROQ_API_KEY ou GEMINI_API_KEY)."
     );
   }
-  return apiKey;
 }
 
 function getIspfyService(): IspfyBackendService {
@@ -132,7 +142,7 @@ REGRAS OBRIGATÓRIAS:
 11. NUNCA encurte ou altere o link de pagamento. Ele deve ser escrito OBRIGATORIAMENTE por extenso exatamente como fornecido.
 12. Assine como um nome humano (ex: Estela, Josué, Luan) seguido de " – AVL Telecom".
 ${linkBoleto ? "13. DEVE incluir o link de pagamento na penúltima linha exatamente assim: 👉 Link para pagamento: " + linkBoleto : "13. NÃO inclua link de pagamento. O cliente deve responder para ser atendido."}
-14. A ÚLTIMA linha da sua mensagem DEVE SER EXATAMENTE: "_Mensagem automática gerada por IA (Gemini). Att, [Nome] – AVL Telecom_"
+14. A ÚLTIMA linha da sua mensagem DEVE SER EXATAMENTE: "_Mensagem automática gerada por IA. Att, [Nome] – AVL Telecom_"
 15. NUNCA PARE DE ESCREVER NO MEIO DA FRASE. Você DEVE terminar a mensagem com a assinatura completa acima.
 
 ESTRUTURA DESEJADA:
@@ -142,7 +152,7 @@ ESTRUTURA DESEJADA:
 
 {Instrução de como regularizar${linkBoleto ? " (link abaixo + responder a mensagem)" : " (responder a mensagem)"}}.
 ${linkBoleto ? "👉 Link para pagamento: " + linkBoleto + "\n" : ""}
-_Mensagem automática gerada por IA (Gemini). Att, Nome do Atendente – AVL Telecom_
+_Mensagem automática gerada por IA. Att, Nome do Atendente – AVL Telecom_
 
 DADOS DO CLIENTE:
 - Nome: ${nomeCliente}${linkLinha}
@@ -179,7 +189,7 @@ REGRAS:
 3. Dê uma sugestão rápida de ação (ex: "Vale focar na cobrança desses top 10 aqui...").
 4. Use emojis moderados para destacar pontos.
 5. Formatação: Use apenas asteriscos simples (*) para negrito no WhatsApp.
-6. Assinatura: "_Análise inteligente gerada por IA (Gemini)._"
+6. Assinatura: "_Análise inteligente gerada por IA._"
 
 Retorne APENAS o texto da mensagem.`;
 }
@@ -233,7 +243,7 @@ const COPY_TASK_SPECS: Record<CopyTaskType, CopyTaskSpec> = {
 };
 
 /**
- * Proxy autenticado para geração de mensagens e análises financeiras via Gemini no servidor.
+ * Proxy autenticado para geração de mensagens e análises financeiras via Groq (primário) / Gemini (fallback).
  */
 export const aiGenerateCopy = functions
   .runWith({ secrets: ["GEMINI_API_KEY"], timeoutSeconds: 60 })
@@ -251,8 +261,37 @@ export const aiGenerateCopy = functions
       );
     }
 
-    const apiKey = requireGeminiKey();
-    const genAI = new GoogleGenerativeAI(apiKey);
+    requireAnyAiProvider();
+    const prompt = spec.buildPrompt(payload);
+
+    // 1. Motor primário: Groq (baixa latência)
+    if (hasGroqConfigured()) {
+      try {
+        const res = await groqChatCompletion({
+          messages: [{ role: "user", content: prompt }],
+          temperature: spec.temperature,
+          maxTokens: spec.maxOutputTokens,
+        });
+        if (res.content) {
+          const text = spec.trimQuotes
+            ? res.content.replace(/^["']|["']$/g, "")
+            : res.content;
+          return { text, provider: "groq", model: res.model };
+        }
+      } catch (groqError: any) {
+        console.warn(
+          `⚠️ [aiGenerateCopy:${task}] Groq falhou (${groqError?.message || groqError}), tentando fallback Gemini...`
+        );
+      }
+    }
+
+    // 2. Fallback: Gemini (caso configurado)
+    const geminiKey = getOptionalGeminiKey();
+    if (!geminiKey) {
+      return { text: null };
+    }
+
+    const genAI = new GoogleGenerativeAI(geminiKey);
     const model = genAI.getGenerativeModel({
       model: GEMINI_MODEL,
       generationConfig: {
@@ -263,17 +302,17 @@ export const aiGenerateCopy = functions
     });
 
     try {
-      const prompt = spec.buildPrompt(payload);
       const result = await model.generateContent(prompt);
       const rawText = result.response.text()?.trim();
       if (!rawText) {
         return { text: null };
       }
 
+      const cleaned = sanitizeGroqReplyText(rawText, true);
       const text = spec.trimQuotes
-        ? rawText.replace(/^["']|["']$/g, "")
-        : rawText;
-      return { text };
+        ? cleaned.replace(/^["']|["']$/g, "")
+        : cleaned;
+      return { text, provider: "gemini", model: GEMINI_MODEL };
     } catch (error: any) {
       console.error(`❌ [aiGenerateCopy:${task}] Erro:`, error.message);
       return { text: null };
@@ -608,6 +647,292 @@ const josueToolHandlers: Record<string, (args: Record<string, any>) => Promise<a
   },
 };
 
+const JOSUE_GROQ_TOOLS: GroqToolDefinition[] = [
+  {
+    type: "function",
+    function: {
+      name: "get_client_info",
+      description:
+        "Busca informações cadastrais completas do cliente no ISPFY (nome, endereço, bairro, contratos e se há manutenção ativa na região) pelo CPF ou CNPJ.",
+      parameters: {
+        type: "object",
+        properties: {
+          cpf: {
+            type: "string",
+            description: "CPF ou CNPJ do cliente (apenas números ou formatado).",
+          },
+        },
+        required: ["cpf"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_invoices",
+      description:
+        "Lista as faturas em aberto do cliente no ISPFY com código PIX Copia e Cola, linha digitável do boleto e link de pagamento.",
+      parameters: {
+        type: "object",
+        properties: {
+          clientId: {
+            type: "string",
+            description: "O ID do cliente no ISPFY (opcional se enviar cpf).",
+          },
+          cpf: {
+            type: "string",
+            description: "CPF ou CNPJ do cliente (preferencial para PIX e boleto).",
+          },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "trust_unlock",
+      description:
+        "Realiza a Liberação em Confiança (desbloqueio temporário) de um contrato suspenso por atraso no ISPFY.",
+      parameters: {
+        type: "object",
+        properties: {
+          contractId: {
+            type: "string",
+            description: "ID do contrato a ser liberado em confiança.",
+          },
+          cpf: {
+            type: "string",
+            description: "CPF ou CNPJ do cliente (opcional, recomendado).",
+          },
+        },
+        required: ["contractId"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "check_connection_status",
+      description:
+        "Diagnostica o status em tempo real da conexão/ponto de acesso do assinante no ISPFY (online/offline, IP, CTO/OLT, sinal óptico) e verifica rompimentos na região.",
+      parameters: {
+        type: "object",
+        properties: {
+          cpf: {
+            type: "string",
+            description: "CPF ou CNPJ do cliente para consulta de ponto.",
+          },
+        },
+        required: ["cpf"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "get_bandwidth_usage",
+      description:
+        "Consulta o consumo real de dados (download e upload) de um ponto de acesso nos últimos dias.",
+      parameters: {
+        type: "object",
+        properties: {
+          cpf: {
+            type: "string",
+            description: "CPF ou CNPJ do cliente (caso não tenha idPonto).",
+          },
+          idPonto: {
+            type: "string",
+            description: "ID do ponto de acesso no ISPFY (opcional).",
+          },
+          dias: {
+            type: "integer",
+            description: "Quantidade de dias (máximo 30, padrão 30).",
+          },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "open_support_ticket",
+      description:
+        "Abre uma Ordem de Serviço / Ticket de suporte no ISPFY para o contrato do cliente, somente quando necessário e quando não houver manutenção regional em andamento.",
+      parameters: {
+        type: "object",
+        properties: {
+          contractId: {
+            type: "string",
+            description: "ID do contrato no ISPFY.",
+          },
+          cpf: {
+            type: "string",
+            description:
+              "CPF/CNPJ do cliente para validação e checagem de manutenção regional.",
+          },
+          assunto: {
+            type: "string",
+            description:
+              "Resumo curto do problema (ex: Cliente sem conexão / ONU LOS).",
+          },
+          descricao: {
+            type: "string",
+            description:
+              "Descrição detalhada relatada pelo cliente no atendimento.",
+          },
+        },
+        required: ["contractId", "assunto", "descricao"],
+      },
+    },
+  },
+];
+
+const JOSUE_COPILOT_ADDENDUM = `MODO COPILOTO DO ATENDENTE:
+- Você está redigindo uma sugestão de mensagem pronta para o atendente humano da AVL Telecom revisar e enviar no WhatsApp.
+- Retorne APENAS o texto final da mensagem (sem títulos como "Sugestão:", sem aspas envolvendo o texto, sem explicações fora da mensagem).
+- Se o CPF/CNPJ do cliente já estiver informado no CONTEXTO DETECTADO DA SESSÃO, NÃO peça o CPF novamente — use as ferramentas ISPFY diretamente quando relevante para responder com dados reais (faturas, PIX, conexão, rompimentos).
+- Nunca acione 'trust_unlock' nem 'open_support_ticket' automaticamente em modo copiloto a menos que o cliente tenha pedido claramente na última mensagem.
+- Se o contexto indicar que a conversa é um GRUPO do WhatsApp, responda de forma natural para grupo (sem pedir CPF e sem tratar como atendimento 1-a-1 de assinante).`;
+
+function buildJosueSystemInstruction(params: {
+  contextInfo?: string;
+  mode?: "autonomous" | "copilot";
+}): string {
+  const parts = [JOSUE_SYSTEM_INSTRUCTION];
+  if (params.mode === "copilot") {
+    parts.push(JOSUE_COPILOT_ADDENDUM);
+  }
+  if (params.contextInfo?.trim()) {
+    parts.push(`CONTEXTO DETECTADO DA SESSÃO:\n${params.contextInfo.trim()}`);
+  }
+  return parts.join("\n\n");
+}
+
+function safeParseToolArgs(rawArgs: string): Record<string, any> {
+  if (!rawArgs || !rawArgs.trim()) return {};
+  try {
+    const parsed = JSON.parse(rawArgs);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+async function runJosueWithGroq(params: {
+  messages: Array<{ isAdmin?: boolean; content: string; user?: string }>;
+  clientName?: string;
+  contextInfo?: string;
+  mode?: "autonomous" | "copilot";
+}): Promise<{ text: string; provider: "groq"; model: string }> {
+  const systemInstruction = buildJosueSystemInstruction(params);
+  const clientName = params.clientName || "Cliente";
+  const rawMessages = params.messages
+    .slice(-15)
+    .filter((m) => String(m?.content || "").trim().length > 0);
+
+  const groqMessages: GroqChatMessage[] = [
+    { role: "system", content: systemInstruction },
+  ];
+
+  if (rawMessages.length === 0) {
+    groqMessages.push({
+      role: "user",
+      content: `Redija uma saudação simpática e objetiva de atendimento da AVL Telecom para iniciar a conversa com ${clientName}.`,
+    });
+  } else {
+    rawMessages.forEach((m, idx) => {
+      const content = String(m.content || "").trim();
+      const isLast = idx === rawMessages.length - 1;
+      if (m.isAdmin) {
+        groqMessages.push({ role: "assistant", content });
+      } else {
+        const senderLabel = m.user?.trim() || clientName;
+        groqMessages.push({
+          role: "user",
+          content: isLast ? `${senderLabel} diz: ${content}` : `${senderLabel}: ${content}`,
+        });
+      }
+    });
+
+    if (groqMessages[groqMessages.length - 1]?.role === "assistant") {
+      groqMessages.push({
+        role: "user",
+        content:
+          params.mode === "copilot"
+            ? `[Atendente solicitou uma próxima mensagem cordial de acompanhamento ou fechamento para enviar a ${clientName} com base no histórico acima.]`
+            : `[Continue o atendimento para ${clientName} de forma cordial com base no histórico acima.]`,
+      });
+    }
+  }
+
+  let lastModel = "openai/gpt-oss-120b";
+  for (let round = 0; round < 5; round++) {
+    const completion = await groqChatCompletion({
+      messages: groqMessages,
+      tools: JOSUE_GROQ_TOOLS,
+      toolChoice: "auto",
+      temperature: 0.45,
+      maxTokens: 1200,
+    });
+    lastModel = completion.model;
+
+    if (!completion.toolCalls || completion.toolCalls.length === 0) {
+      return {
+        text: completion.content,
+        provider: "groq",
+        model: lastModel,
+      };
+    }
+
+    groqMessages.push({
+      role: "assistant",
+      content: completion.content || null,
+      tool_calls: completion.toolCalls,
+    });
+
+    const toolMessages = await Promise.all(
+      completion.toolCalls.map(async (tc) => {
+        const fnName = tc.function?.name || "";
+        const args = safeParseToolArgs(tc.function?.arguments || "{}");
+        const handler = josueToolHandlers[fnName];
+        let toolResult: any;
+        try {
+          toolResult = handler
+            ? await handler(args)
+            : { status: "erro", mensagem: `Ferramenta desconhecida: ${fnName}` };
+        } catch (toolErr: any) {
+          toolResult = {
+            status: "erro",
+            mensagem: toolErr?.message || "Falha ao executar consulta no ISPFY.",
+          };
+        }
+
+        return {
+          role: "tool" as const,
+          tool_call_id: tc.id,
+          name: fnName,
+          content: JSON.stringify(toolResult),
+        };
+      })
+    );
+
+    groqMessages.push(...toolMessages);
+  }
+
+  const finalCompletion = await groqChatCompletion({
+    messages: groqMessages,
+    toolChoice: "none",
+    temperature: 0.45,
+    maxTokens: 1200,
+  });
+
+  return {
+    text: finalCompletion.content,
+    provider: "groq",
+    model: finalCompletion.model || lastModel,
+  };
+}
+
 async function sendChatWithRetry(chat: any, payload: any, retries = 3): Promise<any> {
   try {
     return await chat.sendMessage(payload);
@@ -620,20 +945,22 @@ async function sendChatWithRetry(chat: any, payload: any, retries = 3): Promise<
   }
 }
 
-/**
- * Executa o assistente Josué IA com histórico e Function Calling ISPFY.
- * Compartilhado entre o chat interno do painel (`aiChatJosue`) e o webhook do WhatsApp.
- */
-export async function runJosueChat(params: {
-  messages: Array<{ isAdmin?: boolean; content: string }>;
+async function runJosueWithGemini(params: {
+  messages: Array<{ isAdmin?: boolean; content: string; user?: string }>;
   clientName?: string;
   contextInfo?: string;
-}): Promise<string> {
-  const apiKey = requireGeminiKey();
+  mode?: "autonomous" | "copilot";
+}): Promise<{ text: string; provider: "gemini"; model: string }> {
+  const apiKey = getOptionalGeminiKey();
+  if (!apiKey) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "GEMINI_API_KEY não configurada para fallback."
+    );
+  }
+
   const genAI = new GoogleGenerativeAI(apiKey);
-  const systemInstruction = params.contextInfo
-    ? `${JOSUE_SYSTEM_INSTRUCTION}\n\nCONTEXTO DETECTADO DA SESSÃO:\n${params.contextInfo}`
-    : JOSUE_SYSTEM_INSTRUCTION;
+  const systemInstruction = buildJosueSystemInstruction(params);
 
   const model = genAI.getGenerativeModel({
     model: GEMINI_MODEL,
@@ -655,7 +982,12 @@ export async function runJosueChat(params: {
   const lastMessage = String(rawMessages[rawMessages.length - 1]?.content || "");
   const clientName = params.clientName || "Cliente";
 
-  let result = await sendChatWithRetry(chat, `Cliente ${clientName} diz: ${lastMessage}`);
+  let result = await sendChatWithRetry(
+    chat,
+    lastMessage
+      ? `Cliente ${clientName} diz: ${lastMessage}`
+      : `Gere uma saudação simpática para iniciar o atendimento de ${clientName}.`
+  );
   let response = result.response;
 
   for (let round = 0; round < 5; round++) {
@@ -682,11 +1014,59 @@ export async function runJosueChat(params: {
     response = result.response;
   }
 
-  return response.text();
+  return {
+    text: sanitizeGroqReplyText(response.text(), true),
+    provider: "gemini",
+    model: GEMINI_MODEL,
+  };
 }
 
 /**
- * Proxy autenticado para o assistente "Josué" (chat no painel) com Function Calling no ISPFY.
+ * Executa o assistente Josué IA com histórico e Function Calling ISPFY.
+ * Motor primário: Groq (baixa latência) com fallback automático para Gemini.
+ */
+export async function runJosueChatDetailed(params: {
+  messages: Array<{ isAdmin?: boolean; content: string; user?: string }>;
+  clientName?: string;
+  contextInfo?: string;
+  mode?: "autonomous" | "copilot";
+}): Promise<{ text: string; provider: "groq" | "gemini"; model: string }> {
+  requireAnyAiProvider();
+
+  if (hasGroqConfigured()) {
+    try {
+      const groqRes = await runJosueWithGroq(params);
+      if (groqRes.text?.trim()) {
+        return groqRes;
+      }
+    } catch (groqErr: any) {
+      console.warn(
+        `⚠️ [Josué IA] Groq falhou (${groqErr?.message || groqErr}), tentando fallback Gemini...`
+      );
+      if (!getOptionalGeminiKey()) {
+        throw groqErr;
+      }
+    }
+  }
+
+  return runJosueWithGemini(params);
+}
+
+/**
+ * Compatibilidade direta para chamadas que esperam apenas a string de resposta.
+ */
+export async function runJosueChat(params: {
+  messages: Array<{ isAdmin?: boolean; content: string; user?: string }>;
+  clientName?: string;
+  contextInfo?: string;
+  mode?: "autonomous" | "copilot";
+}): Promise<string> {
+  const result = await runJosueChatDetailed(params);
+  return result.text;
+}
+
+/**
+ * Proxy autenticado para o assistente "Josué" / Copiloto IA (chat no painel) com Function Calling no ISPFY.
  */
 export const aiChatJosue = functions
   .runWith({ secrets: ["GEMINI_API_KEY"], timeoutSeconds: 60 })
@@ -695,8 +1075,14 @@ export const aiChatJosue = functions
 
     const rawMessages = Array.isArray(data?.messages) ? data.messages : [];
     const clientName = String(data?.clientName || "Cliente");
+    const contextInfo =
+      typeof data?.contextInfo === "string" && data.contextInfo.trim()
+        ? data.contextInfo.trim().slice(0, 2000)
+        : undefined;
+    const mode: "autonomous" | "copilot" =
+      data?.mode === "copilot" ? "copilot" : "autonomous";
 
-    if (rawMessages.length === 0) {
+    if (rawMessages.length === 0 && mode !== "copilot") {
       throw new functions.https.HttpsError(
         "invalid-argument",
         "Lista de mensagens é obrigatória."
@@ -704,14 +1090,20 @@ export const aiChatJosue = functions
     }
 
     try {
-      const text = await runJosueChat({
+      const result = await runJosueChatDetailed({
         messages: rawMessages,
         clientName,
+        contextInfo,
+        mode,
       });
-      return { text };
+      return {
+        text: result.text,
+        provider: result.provider,
+        model: result.model,
+      };
     } catch (error: any) {
       console.error("❌ Erro no aiChatJosue:", error);
-      if (error?.message?.includes("503")) {
+      if (error?.message?.includes("503") || error?.message?.includes("429")) {
         return {
           text: "Puxa, meus servidores estão passando por uma instabilidade momentânea (muito movimento hoje!). Você poderia mandar um 'Oi' de novo daqui a um minutinho? 🙏",
         };

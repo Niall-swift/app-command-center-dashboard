@@ -48,6 +48,10 @@ import type {
 import type { SmartOltOnu } from '@/types/smartOlt';
 import { getOntStatusMeta } from '@/utils/smartOltUi';
 import { partitionCurrentAndFutureInvoices } from '@/utils/invoiceHelpers';
+import {
+  openInvoicePdfInBrowser,
+  sendInvoicePdfToWhatsApp,
+} from '@/utils/invoicePdfGenerator';
 import { abrirConversaWhatsApp } from '@/lib/utils';
 import { prefetchRoute } from '@/config/routePrefetch';
 import {
@@ -367,18 +371,44 @@ export const QuickClientDrawerSheet: React.FC<QuickClientDrawerSheetProps> = ({
     if (!f.id) return;
     setBusyInvoiceId(`pdf-${f.id}`);
     try {
-      let url = ispfyService.extractHttpLinkFromInvoiceRecord(f);
-      if (!url) {
-        const res = await ispfyService.getBoletoPdf(String(f.id), cpfCnpj).catch(() => null);
-        if (res?.url && /^https?:\/\//i.test(res.url)) {
-          url = res.url;
-        }
+      const fallbackUrl = ispfyService.extractHttpLinkFromInvoiceRecord(f) || undefined;
+      const res = await openInvoicePdfInBrowser({
+        invoiceId: String(f.id),
+        fileName: `Fatura_AVL_${f.id}.pdf`,
+        fallbackUrl,
+      });
+      if (!res.ok) {
+        toast.warning(res.error || 'PDF do boleto não disponível nesta fatura.');
       }
-      if (!url) {
-        toast.warning('Link/PDF do boleto não disponível nesta fatura.');
-        return;
+    } catch {
+      toast.error('Erro ao abrir o PDF do boleto.');
+    } finally {
+      setBusyInvoiceId(null);
+    }
+  };
+
+  const handleSendBoletoPdfWhatsApp = async (f: ISPFYFaturaData) => {
+    if (!f.id || !phone) {
+      toast.warning('Cliente sem telefone WhatsApp cadastrado.');
+      return;
+    }
+    setBusyInvoiceId(`send-pdf-${f.id}`);
+    try {
+      const fallbackUrl = ispfyService.extractHttpLinkFromInvoiceRecord(f) || undefined;
+      const res = await sendInvoicePdfToWhatsApp({
+        invoiceId: String(f.id),
+        phone,
+        fileName: `Fatura_AVL_${f.id}.pdf`,
+        caption: `📄 Fatura AVL Telecom — R$ ${f.valor || '0,00'} (Venc. ${formatDueDate(f.data_vencimento)})`,
+        fallbackUrl,
+      });
+      if (res.sent) {
+        toast.success(`Fatura em PDF enviada no WhatsApp de ${displayName}!`);
+      } else {
+        toast.error(res.error || 'Não foi possível enviar o PDF pelo WhatsApp.');
       }
-      window.open(url, '_blank', 'noopener,noreferrer');
+    } catch {
+      toast.error('Erro ao enviar o PDF da fatura.');
     } finally {
       setBusyInvoiceId(null);
     }
@@ -812,16 +842,33 @@ export const QuickClientDrawerSheet: React.FC<QuickClientDrawerSheetProps> = ({
                           type="button"
                           size="sm"
                           variant="outline"
+                          disabled={busyInvoiceId !== null || !phone}
+                          onClick={() => void handleSendBoletoPdfWhatsApp(f)}
+                          className="h-7 rounded-lg text-[11px] gap-1 border-blue-500/30 text-blue-700 dark:text-blue-300 hover:bg-blue-500/10"
+                          title="Enviar fatura em PDF no WhatsApp"
+                        >
+                          {busyInvoiceId === `send-pdf-${f.id}` ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Send className="w-3 h-3" />
+                          )}
+                          Enviar PDF
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
                           disabled={busyInvoiceId !== null}
                           onClick={() => void handleOpenBoletoPdf(f)}
                           className="h-7 rounded-lg text-[11px] gap-1"
+                          title="Abrir / baixar PDF do boleto"
                         >
                           {busyInvoiceId === `pdf-${f.id}` ? (
                             <Loader2 className="w-3 h-3 animate-spin" />
                           ) : (
                             <FileDown className="w-3 h-3" />
                           )}
-                          PDF
+                          Ver PDF
                         </Button>
                       </div>
                     </div>

@@ -715,7 +715,7 @@ export default function Bots() {
                   <CardTitle className="text-base flex items-center justify-between">
                     <span className="flex items-center gap-2">
                       <Sparkles className="w-4 h-4 text-violet-500" />
-                      Josué IA (Gemini + ISPFY)
+                      Josué IA (Groq + ISPFY)
                     </span>
                     <Switch
                       disabled={savingKey === 'josueAutoReply'}

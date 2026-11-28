@@ -6,6 +6,7 @@ import { ChatMessageContent } from './ChatMessageContent';
 
 interface ChatMessageBubbleProps {
   message: Message;
+  isGroupChat?: boolean;
   showDayDivider: boolean;
   isGroupedWithPrev: boolean;
   isHighlighted: boolean;
@@ -19,6 +20,23 @@ interface ChatMessageBubbleProps {
   onScrollToMessage: (messageId: string) => void;
 }
 
+const GROUP_SENDER_COLORS = [
+  'text-emerald-600 dark:text-emerald-400',
+  'text-blue-600 dark:text-blue-400',
+  'text-amber-600 dark:text-amber-400',
+  'text-violet-600 dark:text-violet-400',
+  'text-rose-600 dark:text-rose-400',
+  'text-cyan-600 dark:text-cyan-400',
+];
+
+function getGroupSenderColorClass(senderName: string): string {
+  let hash = 0;
+  for (let i = 0; i < senderName.length; i++) {
+    hash = (hash * 31 + senderName.charCodeAt(i)) >>> 0;
+  }
+  return GROUP_SENDER_COLORS[hash % GROUP_SENDER_COLORS.length];
+}
+
 function formatDaySeparator(date: Date): string {
   if (isToday(date)) return 'Hoje';
   if (isYesterday(date)) return 'Ontem';
@@ -27,6 +45,7 @@ function formatDaySeparator(date: Date): string {
 
 const ChatMessageBubbleInner: React.FC<ChatMessageBubbleProps> = ({
   message,
+  isGroupChat,
   showDayDivider,
   isGroupedWithPrev,
   isHighlighted,
@@ -70,6 +89,15 @@ const ChatMessageBubbleInner: React.FC<ChatMessageBubbleProps> = ({
                 }`
           }`}
         >
+          {isGroupChat && !message.fromMe && !message.isPrivate && !isGroupedWithPrev && message.user && (
+            <p
+              className={`text-[11px] font-bold mb-1 leading-none truncate ${getGroupSenderColorClass(
+                message.user
+              )}`}
+            >
+              {message.user}
+            </p>
+          )}
           <ChatMessageContent
             message={message}
             highlightQuery={highlightQuery}
@@ -91,6 +119,7 @@ export const ChatMessageBubble = React.memo(
   ChatMessageBubbleInner,
   (prev, next) =>
     prev.message === next.message &&
+    prev.isGroupChat === next.isGroupChat &&
     prev.showDayDivider === next.showDayDivider &&
     prev.isGroupedWithPrev === next.isGroupedWithPrev &&
     prev.isHighlighted === next.isHighlighted &&

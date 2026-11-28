@@ -79,5 +79,6 @@ export interface WhapiGroup {
   name: string;
   unread?: string;
   lastMessageTime?: string;
+  photo?: string | null;
 }
 

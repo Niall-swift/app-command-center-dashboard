@@ -287,6 +287,99 @@ export class IspfyBackendService {
     return fetchMode(clean);
   }
 
+  /**
+   * Obtém o boleto oficial de uma cobrança pelo ID:
+   * 1) Tenta PDF nativo (/api/tool/assinante/boleto/imprimir/:id?retorno=pdf)
+   * 2) Tenta baixar PDF de fallbackUrl externa (quando fornecida)
+   * 3) Faz fallback para o HTML completo autossuficiente (?retorno=html) para conversão A4 em PDF.
+   */
+  async obterBoletoPdfOuHtml(
+    idFatura: string,
+    fallbackUrl?: string
+  ): Promise<
+    | { kind: "pdf"; buffer: Buffer }
+    | { kind: "html"; html: string; pdfDisabledInIspfy: boolean }
+    | { kind: "error"; error: string }
+  > {
+    const cleanId = String(idFatura || "").replace(/[^a-zA-Z0-9_-]/g, "").trim();
+    if (!cleanId) {
+      return { kind: "error", error: "ID da fatura inválido." };
+    }
+
+    let pdfDisabledInIspfy = false;
+
+    // 1. Tenta PDF nativo oficial do ISPFY
+    try {
+      const pdfResp = await this.http.get(
+        `/api/tool/assinante/boleto/imprimir/${encodeURIComponent(cleanId)}`,
+        {
+          params: { retorno: "pdf" },
+          responseType: "arraybuffer",
+          timeout: 25000,
+          validateStatus: () => true,
+        }
+      );
+      const buf = Buffer.from(pdfResp.data || []);
+      if (pdfResp.status === 200 && buf.length > 100 && buf.slice(0, 5).toString("ascii") === "%PDF-") {
+        return { kind: "pdf", buffer: buf };
+      }
+      const errText = buf.slice(0, 300).toString("utf8").toLowerCase();
+      if (errText.includes("desabilitada") || errText.includes("parâmetros")) {
+        pdfDisabledInIspfy = true;
+      }
+    } catch {
+      // segue para próximos fallbacks
+    }
+
+    // 2. Tenta baixar PDF diretamente se houver URL externa válida
+    if (fallbackUrl && /^https?:\/\//i.test(fallbackUrl.trim())) {
+      try {
+        const extResp = await axios.get(fallbackUrl.trim(), {
+          responseType: "arraybuffer",
+          httpsAgent,
+          timeout: 15000,
+          validateStatus: () => true,
+        });
+        const buf = Buffer.from(extResp.data || []);
+        if (extResp.status === 200 && buf.length > 100 && buf.slice(0, 5).toString("ascii") === "%PDF-") {
+          return { kind: "pdf", buffer: buf };
+        }
+      } catch {
+        // segue para HTML oficial
+      }
+    }
+
+    // 3. Obtém o boleto HTML oficial autossuficiente (imagens, código de barras e QR PIX em base64 inline)
+    try {
+      const htmlResp = await this.http.get(
+        `/api/tool/assinante/boleto/imprimir/${encodeURIComponent(cleanId)}`,
+        {
+          params: { retorno: "html" },
+          responseType: "arraybuffer",
+          timeout: 25000,
+          validateStatus: () => true,
+        }
+      );
+      const html = Buffer.from(htmlResp.data || []).toString("utf8");
+      if (
+        htmlResp.status === 200 &&
+        html.length > 300 &&
+        (/<html/i.test(html) || /<body/i.test(html) || /<table/i.test(html))
+      ) {
+        return { kind: "html", html, pdfDisabledInIspfy };
+      }
+      return {
+        kind: "error",
+        error: `ISPFY retornou status ${htmlResp.status} ao renderizar o boleto #${cleanId}.`,
+      };
+    } catch (err: any) {
+      return {
+        kind: "error",
+        error: err?.message || `Falha ao obter boleto #${cleanId} no ISPFY.`,
+      };
+    }
+  }
+
   /** Status detalhado dos pontos de internet do cliente. */
   async consultarStatusPontos(idCliente: string): Promise<IspfyPontoStatus[]> {
     const resp = await this.http.get("/api/tool/assinante/ponto/status", {
