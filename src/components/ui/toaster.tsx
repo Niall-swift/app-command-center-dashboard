@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react"
 import { useToast } from "@/hooks/use-toast"
 import {
   Toast,
@@ -12,6 +13,7 @@ import {
   type NotificationPositionMode,
   type NotificationStyleMode,
 } from "@/contexts/UiPreferencesContext"
+import { playConfiguredErrorSound } from "@/utils/soundEngine"
 import { cn } from "@/lib/utils"
 
 const VIEWPORT_POSITION_CLASS: Record<NotificationPositionMode, string> = {
@@ -40,6 +42,25 @@ const RADIX_TOAST_STYLE_CLASS: Record<NotificationStyleMode, string> = {
 export function Toaster() {
   const { toasts } = useToast()
   const uiPrefs = useOptionalUiPreferences()
+  const seenDestructiveRef = useRef<Set<string>>(new Set())
+
+  useEffect(() => {
+    for (const item of toasts) {
+      if (
+        item.variant === "destructive" &&
+        item.open !== false &&
+        !seenDestructiveRef.current.has(item.id)
+      ) {
+        seenDestructiveRef.current.add(item.id)
+        if (seenDestructiveRef.current.size > 100) {
+          seenDestructiveRef.current.clear()
+          seenDestructiveRef.current.add(item.id)
+        }
+        playConfiguredErrorSound()
+      }
+    }
+  }, [toasts])
+
   const styleMode = uiPrefs?.preferences.notificationStyle ?? "modern"
   const positionMode = uiPrefs?.preferences.notificationPosition ?? "top-right"
 

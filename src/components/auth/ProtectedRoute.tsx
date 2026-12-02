@@ -1,10 +1,13 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence } from 'framer-motion';
 import { Lock, LogOut, ShieldAlert, ArrowRight, RefreshCw } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
-import { LoginForm } from './LoginForm';
 import { Ps5UserSplashScreen } from './Ps5UserSplashScreen';
+
+const LazyLoginForm = lazy(() =>
+  import('./LoginForm').then((module) => ({ default: module.LoginForm }))
+);
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { getScreenLabelByPath } from '@/config/permissions';
@@ -126,7 +129,17 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children }) => {
   }
 
   if (!user) {
-    return <LoginForm />;
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen flex items-center justify-center bg-background">
+            <div className="animate-spin rounded-full h-8 w-8 border-2 border-primary border-t-transparent" />
+          </div>
+        }
+      >
+        <LazyLoginForm />
+      </Suspense>
+    );
   }
 
   if (!panelProfile) {

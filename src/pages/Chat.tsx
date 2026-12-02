@@ -576,6 +576,15 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
   useEffect(() => {
     if (loading || hasAutoSyncedGroupsRef.current) return;
     hasAutoSyncedGroupsRef.current = true;
+    try {
+      const lastSync = Number(localStorage.getItem('avl_chat_groups_last_sync_v1') || '0');
+      if (Number.isFinite(lastSync) && Date.now() - lastSync < 30 * 60 * 1000) {
+        return;
+      }
+      localStorage.setItem('avl_chat_groups_last_sync_v1', String(Date.now()));
+    } catch {
+      // noop
+    }
     void handleSyncWhatsAppGroups(true);
   }, [loading, handleSyncWhatsAppGroups]);
 

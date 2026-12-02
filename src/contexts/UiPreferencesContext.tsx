@@ -11,7 +11,14 @@ import { doc, onSnapshot, setDoc } from 'firebase/firestore';
 import { useTheme } from 'next-themes';
 import { db } from '@/config/firebase';
 import { useAuth } from '@/contexts/AuthContext';
-import type { NotificationSoundId, OutageSirenSoundId } from '@/utils/soundEngine';
+import {
+  playConfiguredMenuClickSound,
+  syncRuntimeSoundSettings,
+  type ErrorSoundId,
+  type MenuClickSoundId,
+  type NotificationSoundId,
+  type OutageSirenSoundId,
+} from '@/utils/soundEngine';
 
 export type AccentPresetId = 'blue' | 'emerald' | 'violet' | 'amber' | 'rose' | 'graphite';
 export type DarkSurfaceMode = 'default' | 'oled';
@@ -24,6 +31,17 @@ export type AutoLockMinutes = 0 | 2 | 5 | 10 | 15 | 30;
 export type WorkspaceMode = 'all' | 'atendimento' | 'noc' | 'financeiro';
 export type NotificationStyleMode = 'modern' | 'glass' | 'solid' | 'minimal' | 'pill';
 export type NotificationPositionMode = 'top-right' | 'top-center' | 'bottom-right' | 'bottom-center';
+export type SidebarStyleMode = 'modern' | 'glass' | 'floating' | 'obsidian' | 'minimal';
+export type SidebarActiveStyleMode = 'beam' | 'gradient' | 'soft' | 'outline';
+export type SidebarWidthMode = 'compact' | 'default' | 'wide';
+export type SidebarCollapseMode = 'icon' | 'offcanvas';
+export type SidebarItemDensity = 'compact' | 'comfortable';
+
+export const SIDEBAR_WIDTH_VALUES: Record<SidebarWidthMode, string> = {
+  compact: '14.5rem',
+  default: '16.5rem',
+  wide: '18.5rem',
+};
 
 export interface WorkspaceModeConfig {
   id: WorkspaceMode;
@@ -119,8 +137,26 @@ export interface UiPreferences {
   notificationVolume: number;
   notificationStyle: NotificationStyleMode;
   notificationPosition: NotificationPositionMode;
+  errorSound: ErrorSoundId;
+  errorVolume: number;
+  menuClickSound: MenuClickSoundId;
+  menuClickVolume: number;
   outageSirenSound: OutageSirenSoundId;
   sirenVolume: number;
+  leanMode: boolean;
+  sidebarStyle: SidebarStyleMode;
+  sidebarActiveStyle: SidebarActiveStyleMode;
+  sidebarWidth: SidebarWidthMode;
+  sidebarCollapseMode: SidebarCollapseMode;
+  sidebarDensity: SidebarItemDensity;
+  sidebarPinned: boolean;
+  sidebarShowSearch: boolean;
+  sidebarShowWorkspaceModes: boolean;
+  sidebarShowBadges: boolean;
+  sidebarShowStatusCard: boolean;
+  sidebarFlatList: boolean;
+  sidebarHideUserCard: boolean;
+  hiddenSidebarGroups: string[];
 }
 
 export interface AccentPresetConfig {
@@ -217,8 +253,26 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   notificationVolume: 75,
   notificationStyle: 'modern',
   notificationPosition: 'top-right',
+  errorSound: 'descending-chime',
+  errorVolume: 70,
+  menuClickSound: 'apple-pop',
+  menuClickVolume: 45,
   outageSirenSound: 'noc-classic',
   sirenVolume: 90,
+  leanMode: false,
+  sidebarStyle: 'modern',
+  sidebarActiveStyle: 'beam',
+  sidebarWidth: 'default',
+  sidebarCollapseMode: 'icon',
+  sidebarDensity: 'comfortable',
+  sidebarPinned: true,
+  sidebarShowSearch: true,
+  sidebarShowWorkspaceModes: true,
+  sidebarShowBadges: true,
+  sidebarShowStatusCard: true,
+  sidebarFlatList: false,
+  sidebarHideUserCard: false,
+  hiddenSidebarGroups: [],
 };
 
 const STORAGE_PREFIX = 'avl_ui_preferences_v1_';
@@ -253,6 +307,22 @@ const VALID_NOTIF_POSITIONS = new Set<NotificationPositionMode>([
   'bottom-right',
   'bottom-center',
 ]);
+const VALID_ERROR_SOUNDS = new Set<ErrorSoundId>([
+  'descending-chime',
+  'soft-thud',
+  'double-buzz',
+  'system-bonk',
+  'retro-fail',
+  'none',
+]);
+const VALID_MENU_CLICK_SOUNDS = new Set<MenuClickSoundId>([
+  'apple-pop',
+  'mechanical-tick',
+  'glass-tap',
+  'marimba-blip',
+  'soft-click',
+  'none',
+]);
 const VALID_SIREN_SOUNDS = new Set<OutageSirenSoundId>([
   'noc-classic',
   'police-wail',
@@ -262,6 +332,23 @@ const VALID_SIREN_SOUNDS = new Set<OutageSirenSoundId>([
   'nuclear-pulse',
   'none',
 ]);
+const VALID_SIDEBAR_STYLES = new Set<SidebarStyleMode>([
+  'modern',
+  'glass',
+  'floating',
+  'obsidian',
+  'minimal',
+]);
+const VALID_SIDEBAR_ACTIVE_STYLES = new Set<SidebarActiveStyleMode>([
+  'beam',
+  'gradient',
+  'soft',
+  'outline',
+]);
+const VALID_SIDEBAR_WIDTHS = new Set<SidebarWidthMode>(['compact', 'default', 'wide']);
+const VALID_SIDEBAR_COLLAPSE = new Set<SidebarCollapseMode>(['icon', 'offcanvas']);
+const VALID_SIDEBAR_DENSITIES = new Set<SidebarItemDensity>(['compact', 'comfortable']);
+const VALID_GROUP_IDS = new Set(['noc', 'atendimento', 'ispfy_financeiro', 'engajamento', 'sistema']);
 
 function clampPercent(val: unknown, fallback: number): number {
   if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
@@ -364,12 +451,88 @@ function sanitizePreferences(raw: unknown): UiPreferences {
       VALID_NOTIF_POSITIONS.has(obj.notificationPosition as NotificationPositionMode)
         ? (obj.notificationPosition as NotificationPositionMode)
         : DEFAULT_UI_PREFERENCES.notificationPosition,
+    errorSound:
+      typeof obj.errorSound === 'string' &&
+      VALID_ERROR_SOUNDS.has(obj.errorSound as ErrorSoundId)
+        ? (obj.errorSound as ErrorSoundId)
+        : DEFAULT_UI_PREFERENCES.errorSound,
+    errorVolume: clampPercent(obj.errorVolume, DEFAULT_UI_PREFERENCES.errorVolume),
+    menuClickSound:
+      typeof obj.menuClickSound === 'string' &&
+      VALID_MENU_CLICK_SOUNDS.has(obj.menuClickSound as MenuClickSoundId)
+        ? (obj.menuClickSound as MenuClickSoundId)
+        : DEFAULT_UI_PREFERENCES.menuClickSound,
+    menuClickVolume: clampPercent(obj.menuClickVolume, DEFAULT_UI_PREFERENCES.menuClickVolume),
     outageSirenSound:
       typeof obj.outageSirenSound === 'string' &&
       VALID_SIREN_SOUNDS.has(obj.outageSirenSound as OutageSirenSoundId)
         ? (obj.outageSirenSound as OutageSirenSoundId)
         : DEFAULT_UI_PREFERENCES.outageSirenSound,
     sirenVolume: clampPercent(obj.sirenVolume, DEFAULT_UI_PREFERENCES.sirenVolume),
+    leanMode:
+      typeof obj.leanMode === 'boolean' ? obj.leanMode : DEFAULT_UI_PREFERENCES.leanMode,
+    sidebarStyle:
+      typeof obj.sidebarStyle === 'string' &&
+      VALID_SIDEBAR_STYLES.has(obj.sidebarStyle as SidebarStyleMode)
+        ? (obj.sidebarStyle as SidebarStyleMode)
+        : DEFAULT_UI_PREFERENCES.sidebarStyle,
+    sidebarActiveStyle:
+      typeof obj.sidebarActiveStyle === 'string' &&
+      VALID_SIDEBAR_ACTIVE_STYLES.has(obj.sidebarActiveStyle as SidebarActiveStyleMode)
+        ? (obj.sidebarActiveStyle as SidebarActiveStyleMode)
+        : DEFAULT_UI_PREFERENCES.sidebarActiveStyle,
+    sidebarWidth:
+      typeof obj.sidebarWidth === 'string' &&
+      VALID_SIDEBAR_WIDTHS.has(obj.sidebarWidth as SidebarWidthMode)
+        ? (obj.sidebarWidth as SidebarWidthMode)
+        : DEFAULT_UI_PREFERENCES.sidebarWidth,
+    sidebarCollapseMode:
+      typeof obj.sidebarCollapseMode === 'string' &&
+      VALID_SIDEBAR_COLLAPSE.has(obj.sidebarCollapseMode as SidebarCollapseMode)
+        ? (obj.sidebarCollapseMode as SidebarCollapseMode)
+        : DEFAULT_UI_PREFERENCES.sidebarCollapseMode,
+    sidebarDensity:
+      typeof obj.sidebarDensity === 'string' &&
+      VALID_SIDEBAR_DENSITIES.has(obj.sidebarDensity as SidebarItemDensity)
+        ? (obj.sidebarDensity as SidebarItemDensity)
+        : DEFAULT_UI_PREFERENCES.sidebarDensity,
+    sidebarPinned:
+      typeof obj.sidebarPinned === 'boolean'
+        ? obj.sidebarPinned
+        : DEFAULT_UI_PREFERENCES.sidebarPinned,
+    sidebarShowSearch:
+      typeof obj.sidebarShowSearch === 'boolean'
+        ? obj.sidebarShowSearch
+        : DEFAULT_UI_PREFERENCES.sidebarShowSearch,
+    sidebarShowWorkspaceModes:
+      typeof obj.sidebarShowWorkspaceModes === 'boolean'
+        ? obj.sidebarShowWorkspaceModes
+        : DEFAULT_UI_PREFERENCES.sidebarShowWorkspaceModes,
+    sidebarShowBadges:
+      typeof obj.sidebarShowBadges === 'boolean'
+        ? obj.sidebarShowBadges
+        : DEFAULT_UI_PREFERENCES.sidebarShowBadges,
+    sidebarShowStatusCard:
+      typeof obj.sidebarShowStatusCard === 'boolean'
+        ? obj.sidebarShowStatusCard
+        : DEFAULT_UI_PREFERENCES.sidebarShowStatusCard,
+    sidebarFlatList:
+      typeof obj.sidebarFlatList === 'boolean'
+        ? obj.sidebarFlatList
+        : DEFAULT_UI_PREFERENCES.sidebarFlatList,
+    sidebarHideUserCard:
+      typeof obj.sidebarHideUserCard === 'boolean'
+        ? obj.sidebarHideUserCard
+        : DEFAULT_UI_PREFERENCES.sidebarHideUserCard,
+    hiddenSidebarGroups: Array.isArray(obj.hiddenSidebarGroups)
+      ? Array.from(
+          new Set(
+            obj.hiddenSidebarGroups.filter(
+              (item): item is string => typeof item === 'string' && VALID_GROUP_IDS.has(item)
+            )
+          )
+        )
+      : DEFAULT_UI_PREFERENCES.hiddenSidebarGroups,
   };
 }
 
@@ -477,7 +640,43 @@ export const UiPreferencesProvider: React.FC<{ children: React.ReactNode }> = ({
     root.dataset.canvasPattern = preferences.canvasPattern;
     root.dataset.reducedMotion = preferences.reducedMotion ? 'true' : 'false';
     root.dataset.notificationStyle = preferences.notificationStyle;
+    root.dataset.sidebarStyle = preferences.sidebarStyle;
+    root.dataset.leanMode = preferences.leanMode ? 'true' : 'false';
+
+    syncRuntimeSoundSettings({
+      errorSound: preferences.errorSound,
+      errorVolume: preferences.errorVolume,
+      menuClickSound: preferences.menuClickSound,
+      menuClickVolume: preferences.menuClickVolume,
+    });
   }, [preferences, resolvedTheme]);
+
+  // Teque tátil discreto ao clicar em menus, abas e opções de navegação
+  useEffect(() => {
+    if (preferences.menuClickSound === 'none' || preferences.menuClickVolume <= 0) {
+      return;
+    }
+
+    const handlePointerDown = (e: PointerEvent) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (target.closest('[data-no-menu-sound="true"], input, textarea, select')) {
+        return;
+      }
+      const interactive = target.closest(
+        '[data-sidebar="menu-button"], [data-sidebar="trigger"], [data-avl-menu-click="true"], [role="menuitem"], [role="tab"], [role="option"], nav a, nav button'
+      );
+      if (!interactive) return;
+      if ((interactive as HTMLButtonElement).disabled) return;
+      playConfiguredMenuClickSound();
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown, { capture: true, passive: true });
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown, { capture: true });
+    };
+  }, [preferences.menuClickSound, preferences.menuClickVolume]);
 
   // Bloqueio automático configurável por inatividade (usa o tempo escolhido pelo usuário no Estúdio)
   const shouldAutoLock = Boolean(

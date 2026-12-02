@@ -40,7 +40,13 @@ import type {
 } from '@/types/ispfy';
 
 const INTERVALO_CONSULTA_MS = 45 * 1000;
-const INTERVALO_INADIMPLENCIA_MS = 5 * 60 * 1000;
+const INTERVALO_INADIMPLENCIA_MS = 10 * 60 * 1000;
+const OVERDUE_ACTIVE_PATHS = new Set([
+  '/',
+  '/ispfy/financeiro',
+  '/ispfy/vencimentos',
+  '/ispfy/regiao',
+]);
 const CHAVE_PREF_SOM = 'avl_network_monitor_sound';
 const CHAVE_PREF_MONITOR = 'avl_network_monitor_enabled';
 const CHAVE_EVENTOS_SESSAO = 'avl_network_monitor_events_v1';
@@ -657,26 +663,17 @@ export const NetworkMonitorProvider: React.FC<{ children: React.ReactNode }> = (
   // Carga inicial escalonada para não competir com o boot da rota ativa (ex: Chat)
   useEffect(() => {
     let componenteMontado = true;
-    let timerInadimplencia: ReturnType<typeof setTimeout> | null = null;
 
     const timerConexoes = window.setTimeout(async () => {
       if (!componenteMontado) return;
       await atualizarConexoes(false);
-      if (componenteMontado && deveMonitorarInadimplencia) {
-        timerInadimplencia = setTimeout(() => {
-          if (componenteMontado) {
-            atualizarInadimplencia(false);
-          }
-        }, 3000);
-      }
-    }, 900);
+    }, 1400);
 
     return () => {
       componenteMontado = false;
       window.clearTimeout(timerConexoes);
-      if (timerInadimplencia) clearTimeout(timerInadimplencia);
     };
-  }, [atualizarConexoes, atualizarInadimplencia, deveMonitorarInadimplencia]);
+  }, [atualizarConexoes]);
 
   // Polling global contínuo com pausa automática quando a aba está em segundo plano
   useEffect(() => {
@@ -690,6 +687,9 @@ export const NetworkMonitorProvider: React.FC<{ children: React.ReactNode }> = (
     const temporizadorInadimplencia = deveMonitorarInadimplencia
       ? window.setInterval(() => {
           if (typeof document !== 'undefined' && document.hidden) return;
+          const currentPath =
+            typeof window !== 'undefined' ? window.location.pathname : '';
+          if (!OVERDUE_ACTIVE_PATHS.has(currentPath)) return;
           atualizarInadimplencia(false);
         }, INTERVALO_INADIMPLENCIA_MS)
       : null;

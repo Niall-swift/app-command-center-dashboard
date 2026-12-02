@@ -780,4 +780,64 @@ html.dark[data-canvas-pattern="dots"] .avl-canvas-bg {
   padding-right: 18px !important;
 }
 
+/* ─── Sidebar Personalization Styles ─────────────────────────────────────── */
+
+[data-sidebar="sidebar"] {
+  transition: background-color 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+}
+
+html[data-sidebar-style="glass"] [data-sidebar="sidebar"] {
+  background-color: rgba(255, 255, 255, 0.72) !important;
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border-color: rgba(15, 23, 42, 0.08) !important;
+}
+
+html.dark[data-sidebar-style="glass"] [data-sidebar="sidebar"] {
+  background-color: rgba(13, 17, 28, 0.76) !important;
+  border-color: rgba(255, 255, 255, 0.09) !important;
+}
+
+html[data-sidebar-style="floating"] [data-sidebar="sidebar"] {
+  border-radius: 1.1rem !important;
+  box-shadow: 0 18px 42px -18px rgba(15, 23, 42, 0.22), 0 0 0 1px hsl(var(--sidebar-border)) !important;
+}
+
+html.dark[data-sidebar-style="floating"] [data-sidebar="sidebar"] {
+  box-shadow: 0 22px 48px -18px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.06) !important;
+}
+
+html[data-sidebar-style="obsidian"] [data-sidebar="sidebar"] {
+  --sidebar-background: 226 24% 8%;
+  --sidebar-foreground: 210 25% 94%;
+  --sidebar-accent: 226 18% 15%;
+  --sidebar-accent-foreground: 210 25% 98%;
+  --sidebar-border: 226 18% 16%;
+  background: linear-gradient(180deg, hsl(226 26% 9%) 0%, hsl(226 24% 6.5%) 100%) !important;
+  border-color: rgba(255, 255, 255, 0.09) !important;
+}
+
+html[data-sidebar-style="minimal"] [data-sidebar="sidebar"] {
+  background-color: hsl(var(--background)) !important;
+}
+
+/* ─── Modo Enxuto (Sistema mais limpo e direto ao ponto) ─────────────────── */
+
+html[data-lean-mode="true"] .avl-canvas-bg {
+  background-image: none !important;
+}
+
+html[data-lean-mode="true"] .dark .bg-card,
+html[data-lean-mode="true"] .dark [class*="bg-card"],
+html[data-lean-mode="true"] .dark .card {
+  box-shadow: none !important;
+}
+
+html[data-lean-mode="true"] .kpi-card:hover {
+  transform: none !important;
+  box-shadow: 0 4px 12px -6px rgba(15, 23, 42, 0.14) !important;
+}
+
+
+
 

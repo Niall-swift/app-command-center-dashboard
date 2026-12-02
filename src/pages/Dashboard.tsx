@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Card,
@@ -17,13 +17,32 @@ import {
 } from '@/components/ui/aceternity';
 import { useAuth } from '@/contexts/AuthContext';
 import { useNetworkMonitor } from '@/contexts/NetworkMonitorContext';
-import {
-  ClientStatusDonutCard,
-  NeighborhoodHealthBarCard,
-} from '@/components/dashboard/NetworkHealthCharts';
-import { SmartOltHealthCharts } from '@/components/dashboard/SmartOltHealthCharts';
-import { OverdueDueDaySection } from '@/components/dashboard/OverdueDueDaySection';
-import { RealtimeOfflinePanel } from '@/components/dashboard/RealtimeOfflinePanel';
+
+const ClientStatusDonutCard = lazy(() =>
+  import('@/components/dashboard/NetworkHealthCharts').then((m) => ({
+    default: m.ClientStatusDonutCard,
+  }))
+);
+const NeighborhoodHealthBarCard = lazy(() =>
+  import('@/components/dashboard/NetworkHealthCharts').then((m) => ({
+    default: m.NeighborhoodHealthBarCard,
+  }))
+);
+const SmartOltHealthCharts = lazy(() =>
+  import('@/components/dashboard/SmartOltHealthCharts').then((m) => ({
+    default: m.SmartOltHealthCharts,
+  }))
+);
+const OverdueDueDaySection = lazy(() =>
+  import('@/components/dashboard/OverdueDueDaySection').then((m) => ({
+    default: m.OverdueDueDaySection,
+  }))
+);
+const RealtimeOfflinePanel = lazy(() =>
+  import('@/components/dashboard/RealtimeOfflinePanel').then((m) => ({
+    default: m.RealtimeOfflinePanel,
+  }))
+);
 import {
   Activity,
   ArrowRight,
@@ -60,10 +79,12 @@ import {
 import {
   collection,
   doc,
+  getCountFromServer,
   getDoc,
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   where,
 } from 'firebase/firestore';
@@ -231,10 +252,26 @@ export default function Dashboard() {
     EspectadorAtivoPlay[]
   >([]);
   const [abaCentral, setAbaCentral] = useState<'shortcuts' | 'premix'>('shortcuts');
+  const userNameCacheRef = useRef<Record<string, string>>({});
+  const requestedOverdueOnMountRef = useRef(false);
+
+  // Carrega resumo de inadimplência sob demanda apenas quando o usuário abre o Dashboard
+  useEffect(() => {
+    if (requestedOverdueOnMountRef.current || dadosInadimplencia) return;
+    requestedOverdueOnMountRef.current = true;
+    const t = window.setTimeout(() => {
+      void atualizarInadimplencia(false);
+    }, 600);
+    return () => window.clearTimeout(t);
+  }, [dadosInadimplencia, atualizarInadimplencia]);
 
   useEffect(() => {
     const cancelarWatchers = onSnapshot(
-      collection(db, 'activeWatchers'),
+      query(
+        collection(db, 'activeWatchers'),
+        where('isPlaying', '==', true),
+        limit(50)
+      ),
       (snapshot) => {
         const agora = Date.now();
         const listaAtivos: EspectadorAtivoPlay[] = [];
@@ -291,12 +328,18 @@ export default function Dashboard() {
           pendentesRecentes.map(async (resgate) => {
             try {
               if (!resgate.userId) return resgate;
+              const cachedName = userNameCacheRef.current[resgate.userId];
+              if (cachedName) {
+                return { ...resgate, userName: cachedName };
+              }
               const docUsuario = await getDoc(doc(db, 'users', resgate.userId));
               if (docUsuario.exists()) {
                 const dadosUsuario = docUsuario.data();
+                const name = String(dadosUsuario.name || 'Usuário PreMix');
+                userNameCacheRef.current[resgate.userId] = name;
                 return {
                   ...resgate,
-                  userName: dadosUsuario.name || 'Usuário PreMix',
+                  userName: name,
                 };
               }
             } catch (erroBusca) {
@@ -315,21 +358,39 @@ export default function Dashboard() {
 
     const carregarUsuariosPreMix = async () => {
       try {
-        const snapshot = await getDocs(collection(db, 'usuariosDoPreMix'));
-        setTotalUsuariosPreMix(snapshot.size);
+        const premixCol = collection(db, 'usuariosDoPreMix');
+        const [countSnap, recentSnap] = await Promise.all([
+          getCountFromServer(premixCol).catch(() => null),
+          getDocs(query(premixCol, orderBy('createdAt', 'desc'), limit(4))).catch(() => null),
+        ]);
 
-        const usuariosOrdenados = snapshot.docs.map((docSnap) => ({
-          id: docSnap.id,
-          ...docSnap.data(),
-        })) as UsuarioRecentePreMix[];
+        if (countSnap) {
+          setTotalUsuariosPreMix(countSnap.data().count);
+        }
 
-        usuariosOrdenados.sort(
-          (a, b) =>
-            extrairMilissegundos(b.createdAt) -
-            extrairMilissegundos(a.createdAt)
-        );
-
-        setUsuariosRecentes(usuariosOrdenados.slice(0, 4));
+        if (recentSnap) {
+          const usuariosRec = recentSnap.docs.map((docSnap) => ({
+            id: docSnap.id,
+            ...docSnap.data(),
+          })) as UsuarioRecentePreMix[];
+          setUsuariosRecentes(usuariosRec);
+        } else {
+          // Fallback limitado caso campo createdAt não esteja indexado em alguma instalação
+          const fallbackSnap = await getDocs(query(premixCol, limit(40)));
+          if (!countSnap) {
+            setTotalUsuariosPreMix(fallbackSnap.size);
+          }
+          const usuariosOrdenados = fallbackSnap.docs.map((docSnap) => ({
+            id: docSnap.id,
+            ...docSnap.data(),
+          })) as UsuarioRecentePreMix[];
+          usuariosOrdenados.sort(
+            (a, b) =>
+              extrairMilissegundos(b.createdAt) -
+              extrairMilissegundos(a.createdAt)
+          );
+          setUsuariosRecentes(usuariosOrdenados.slice(0, 4));
+        }
       } catch (erroBusca) {
         console.error('Erro ao buscar usuários do PreMix:', erroBusca);
       } finally {
@@ -741,24 +802,35 @@ export default function Dashboard() {
         </div>
 
         {/* Ação Imediata: Quem caiu (5 cols) + Em qual bairro está concentrado (7 cols) */}
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
-          <div className="xl:col-span-5">
-            <RealtimeOfflinePanel />
+        <Suspense
+          fallback={
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+              <Skeleton className="xl:col-span-5 h-72 rounded-2xl" />
+              <Skeleton className="xl:col-span-7 h-72 rounded-2xl" />
+            </div>
+          }
+        >
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
+            <div className="xl:col-span-5">
+              <RealtimeOfflinePanel />
+            </div>
+            <div className="xl:col-span-7">
+              <NeighborhoodHealthBarCard
+                dadosRegiao={dadosRegiao}
+                carregando={carregandoRegiao}
+                aoNavegarRegiao={aoNavegarRegiao}
+              />
+            </div>
           </div>
-          <div className="xl:col-span-7">
-            <NeighborhoodHealthBarCard
-              dadosRegiao={dadosRegiao}
-              carregando={carregandoRegiao}
-              aoNavegarRegiao={aoNavegarRegiao}
-            />
-          </div>
-        </div>
+        </Suspense>
       </section>
 
       {/* ══════════════════════════════════════════════════════════════════════ */}
       {/* NÍVEL 02 — CAMADA ÓPTICA & INFRAESTRUTURA (SMARTOLT)                   */}
       {/* ══════════════════════════════════════════════════════════════════════ */}
-      <SmartOltHealthCharts />
+      <Suspense fallback={<Skeleton className="h-64 w-full rounded-2xl" />}>
+        <SmartOltHealthCharts />
+      </Suspense>
 
       {/* ══════════════════════════════════════════════════════════════════════ */}
       {/* NÍVEL 03 — FINANCEIRO, INADIMPLÊNCIA & SAÚDE DA BASE ISPFY             */}
@@ -790,22 +862,31 @@ export default function Dashboard() {
           </Button>
         </div>
 
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
-          <div className="xl:col-span-7">
-            <OverdueDueDaySection
-              dadosInadimplencia={dadosInadimplencia}
-              carregando={carregandoInadimplencia}
-              aoAtualizar={() => atualizarInadimplencia(true)}
-            />
+        <Suspense
+          fallback={
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+              <Skeleton className="xl:col-span-7 h-72 rounded-2xl" />
+              <Skeleton className="xl:col-span-5 h-72 rounded-2xl" />
+            </div>
+          }
+        >
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
+            <div className="xl:col-span-7">
+              <OverdueDueDaySection
+                dadosInadimplencia={dadosInadimplencia}
+                carregando={carregandoInadimplencia}
+                aoAtualizar={() => atualizarInadimplencia(true)}
+              />
+            </div>
+            <div className="xl:col-span-5">
+              <ClientStatusDonutCard
+                dadosRegiao={dadosRegiao}
+                carregando={carregandoRegiao}
+                aoNavegarRegiao={aoNavegarRegiao}
+              />
+            </div>
           </div>
-          <div className="xl:col-span-5">
-            <ClientStatusDonutCard
-              dadosRegiao={dadosRegiao}
-              carregando={carregandoRegiao}
-              aoNavegarRegiao={aoNavegarRegiao}
-            />
-          </div>
-        </div>
+        </Suspense>
       </section>
 
       {/* ══════════════════════════════════════════════════════════════════════ */}

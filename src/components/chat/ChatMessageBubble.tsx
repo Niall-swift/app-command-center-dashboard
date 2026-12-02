@@ -59,7 +59,7 @@ const ChatMessageBubbleInner: React.FC<ChatMessageBubbleProps> = ({
   onScrollToMessage,
 }) => {
   return (
-    <div>
+    <div style={{ contentVisibility: 'auto', containIntrinsicSize: '76px' }}>
       {showDayDivider && (
         <div className="flex justify-center my-3">
           <span className="px-3 py-1 rounded-full text-[10px] font-semibold bg-card/95 border border-border/70 text-muted-foreground shadow-sm">

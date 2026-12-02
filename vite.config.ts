@@ -131,19 +131,30 @@ export default defineConfig(({ mode }) => ({
     chunkSizeWarningLimit: 1500,
     rollupOptions: {
       output: {
-        manualChunks: {
-          'vendor-react': ['react', 'react-dom', 'react-router-dom', 'clsx', 'tailwind-merge'],
-          'vendor-motion': ['framer-motion'],
-          'vendor-icons': ['lucide-react'],
-          'vendor-query': ['@tanstack/react-query'],
-          'vendor-dates': ['date-fns'],
-          'vendor-firebase': [
-            'firebase/app',
-            'firebase/auth',
-            'firebase/firestore',
-            'firebase/storage',
-            'firebase/functions',
-          ],
+        manualChunks(id) {
+          const normId = id.replace(/\\/g, '/');
+          if (!normId.includes('/node_modules/')) return undefined;
+          if (
+            normId.includes('/react/') ||
+            normId.includes('/react-dom/') ||
+            normId.includes('/react-router') ||
+            normId.includes('/scheduler/') ||
+            normId.includes('/clsx/') ||
+            normId.includes('/tailwind-merge/')
+          ) {
+            return 'vendor-react';
+          }
+          if (normId.includes('/@radix-ui/')) return 'vendor-radix';
+          if (normId.includes('/firebase/') || normId.includes('/@firebase/')) {
+            return 'vendor-firebase';
+          }
+          if (normId.includes('/recharts/') || normId.includes('/d3-')) return 'vendor-charts';
+          if (normId.includes('/framer-motion/')) return 'vendor-motion';
+          if (normId.includes('/lucide-react/')) return 'vendor-icons';
+          if (normId.includes('/@tanstack/react-query/')) return 'vendor-query';
+          if (normId.includes('/date-fns/')) return 'vendor-dates';
+          if (normId.includes('/axios/')) return 'vendor-http';
+          return undefined;
         },
       },
     },

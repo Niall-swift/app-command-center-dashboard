@@ -18,7 +18,6 @@ import {
 import { spin } from '@/utils/spintax';
 import { db, functions } from '@/config/firebase';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { generateAIBillingMessage } from '@/services/gemini/geminiService';
 
 export const DEFAULT_AVL_WHATSAPP_GROUPS: WhapiGroup[] = [
   { phone: '120363426874994471-group', name: '⚙️ OPERAÇÃO INTERNA DAS OS • AVL TELECOM' },
@@ -633,6 +632,7 @@ export class WhapiService {
       if (messageOverride) {
         messageBody = await messageOverride(recipient);
       } else if (group !== 'warmup') {
+        const { generateAIBillingMessage } = await import('@/services/gemini/geminiService');
         messageBody = await generateAIBillingMessage({
           nomeCliente: recipient.nome,
           valor: valorFormatado,

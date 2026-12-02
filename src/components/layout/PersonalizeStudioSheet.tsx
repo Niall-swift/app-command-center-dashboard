@@ -3,15 +3,20 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence } from 'framer-motion';
 import { useTheme } from 'next-themes';
 import {
+  AlertTriangle,
   Bell,
   Check,
   Contrast,
+  Eye,
+  EyeOff,
   Home,
   Image as ImageIcon,
   Lock,
   Monitor,
   Moon,
+  MousePointerClick,
   Palette,
+  PanelLeft,
   Play,
   RotateCcw,
   Siren,
@@ -49,12 +54,22 @@ import {
   type NotificationPositionMode,
   type NotificationStyleMode,
   type RadiusMode,
+  type SidebarActiveStyleMode,
+  type SidebarCollapseMode,
+  type SidebarItemDensity,
+  type SidebarStyleMode,
+  type SidebarWidthMode,
   type SplashBgPreset,
   useUiPreferences,
 } from '@/contexts/UiPreferencesContext';
+import { SIDEBAR_NAV_GROUPS } from '@/config/sidebarNav';
 import {
+  ERROR_SOUND_OPTIONS,
+  MENU_CLICK_SOUND_OPTIONS,
   NOTIFICATION_SOUND_OPTIONS,
   OUTAGE_SIREN_OPTIONS,
+  playErrorPreset,
+  playMenuClickPreset,
   playNotificationPreset,
   playOutageSirenPreset,
   type NotificationSoundId,
@@ -67,9 +82,12 @@ import {
   SPLASH_BG_IMAGE_URL,
 } from '@/components/auth/Ps5UserSplashScreen';
 
+export type StudioSectionId = 'all' | 'visual' | 'sidebar' | 'sounds' | 'workflow';
+
 interface PersonalizeStudioSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  initialSection?: StudioSectionId;
 }
 
 const QUICK_PROFILES = [
@@ -86,6 +104,11 @@ const QUICK_PROFILES = [
       radius: 'round' as RadiusMode,
       canvasPattern: 'clean' as const,
       showHeaderSubtitle: false,
+      leanMode: false,
+      sidebarStyle: 'glass' as SidebarStyleMode,
+      sidebarActiveStyle: 'beam' as SidebarActiveStyleMode,
+      sidebarFlatList: false,
+      sidebarHideUserCard: false,
     },
   },
   {
@@ -101,6 +124,11 @@ const QUICK_PROFILES = [
       radius: 'soft' as RadiusMode,
       canvasPattern: 'clean' as const,
       showHeaderSubtitle: false,
+      leanMode: false,
+      sidebarStyle: 'floating' as SidebarStyleMode,
+      sidebarActiveStyle: 'gradient' as SidebarActiveStyleMode,
+      sidebarFlatList: false,
+      sidebarHideUserCard: false,
     },
   },
   {
@@ -116,6 +144,12 @@ const QUICK_PROFILES = [
       radius: 'soft' as RadiusMode,
       canvasPattern: 'clean' as const,
       showHeaderSubtitle: false,
+      leanMode: false,
+      sidebarStyle: 'obsidian' as SidebarStyleMode,
+      sidebarActiveStyle: 'outline' as SidebarActiveStyleMode,
+      sidebarDensity: 'compact' as SidebarItemDensity,
+      sidebarFlatList: false,
+      sidebarHideUserCard: false,
     },
   },
   {
@@ -131,6 +165,38 @@ const QUICK_PROFILES = [
       radius: 'round' as RadiusMode,
       canvasPattern: 'clean' as const,
       showHeaderSubtitle: true,
+      leanMode: false,
+      sidebarStyle: 'modern' as SidebarStyleMode,
+      sidebarWidth: 'wide' as SidebarWidthMode,
+      sidebarActiveStyle: 'gradient' as SidebarActiveStyleMode,
+      sidebarDensity: 'comfortable' as SidebarItemDensity,
+      sidebarFlatList: false,
+      sidebarHideUserCard: false,
+    },
+  },
+  {
+    id: 'sistema-enxuto',
+    label: 'Sistema Enxuto',
+    subtitle: 'Direto ao ponto, zero ruído',
+    theme: 'light' as const,
+    patch: {
+      accent: 'graphite' as AccentPresetId,
+      darkSurface: 'default' as const,
+      density: 'compact' as DensityMode,
+      fontScale: 'sm' as FontScaleMode,
+      radius: 'soft' as RadiusMode,
+      canvasPattern: 'clean' as const,
+      showHeaderSubtitle: false,
+      headerCompactStatus: true,
+      leanMode: true,
+      sidebarStyle: 'minimal' as SidebarStyleMode,
+      sidebarWidth: 'compact' as SidebarWidthMode,
+      sidebarActiveStyle: 'soft' as SidebarActiveStyleMode,
+      sidebarDensity: 'compact' as SidebarItemDensity,
+      sidebarShowWorkspaceModes: false,
+      sidebarShowStatusCard: false,
+      sidebarShowBadges: false,
+      sidebarFlatList: true,
     },
   },
 ];
@@ -142,6 +208,46 @@ const AUTO_LOCK_OPTIONS: Array<{ value: AutoLockMinutes; label: string }> = [
   { value: 15, label: '15m' },
   { value: 30, label: '30m' },
   { value: 0, label: 'Off' },
+];
+
+const SIDEBAR_STYLE_OPTIONS: Array<{
+  id: SidebarStyleMode;
+  label: string;
+  subtitle: string;
+}> = [
+  { id: 'modern', label: 'Moderno', subtitle: 'Aura sutil e borda limpa' },
+  { id: 'glass', label: 'Vidro Glass', subtitle: 'Translúcido estilo macOS' },
+  { id: 'floating', label: 'Flutuante', subtitle: 'Cartão destacado com sombra' },
+  { id: 'obsidian', label: 'Obsidian', subtitle: 'Barra escura contrastante' },
+  { id: 'minimal', label: 'Minimalista', subtitle: 'Visual plano sem excessos' },
+];
+
+const SIDEBAR_ACTIVE_OPTIONS: Array<{
+  id: SidebarActiveStyleMode;
+  label: string;
+}> = [
+  { id: 'beam', label: 'Barra + Pill' },
+  { id: 'gradient', label: 'Degradê' },
+  { id: 'soft', label: 'Suave' },
+  { id: 'outline', label: 'Contorno' },
+];
+
+const SIDEBAR_WIDTH_OPTIONS: Array<{
+  id: SidebarWidthMode;
+  label: string;
+}> = [
+  { id: 'compact', label: 'Estreita' },
+  { id: 'default', label: 'Padrão' },
+  { id: 'wide', label: 'Ampla' },
+];
+
+const SIDEBAR_COLLAPSE_OPTIONS: Array<{
+  id: SidebarCollapseMode;
+  label: string;
+  subtitle: string;
+}> = [
+  { id: 'icon', label: 'Mini Ícones (Dock)', subtitle: 'Mantém barra fina com ícones' },
+  { id: 'offcanvas', label: 'Ocultar Total', subtitle: 'Esconde a barra inteira' },
 ];
 
 const NOTIFICATION_STYLE_OPTIONS: Array<{
@@ -169,10 +275,12 @@ const NOTIFICATION_POSITION_OPTIONS: Array<{
 export const PersonalizeStudioSheet: React.FC<PersonalizeStudioSheetProps> = ({
   open,
   onOpenChange,
+  initialSection = 'all',
 }) => {
-  const { theme, setTheme } = useTheme();
+  const { theme, resolvedTheme, setTheme } = useTheme();
   const { user, panelProfile, canAccessRoute } = useAuth();
   const { preferences, updatePreferences, resetPreferences } = useUiPreferences();
+  const [activeSection, setActiveSection] = useState<StudioSectionId>(initialSection);
   const [customUrlDraft, setCustomUrlDraft] = useState(preferences.splashCustomBgUrl);
   const [showEntryPreview, setShowEntryPreview] = useState(false);
   const [playingSirenPreview, setPlayingSirenPreview] = useState<OutageSirenSoundId | null>(null);
@@ -212,13 +320,15 @@ export const PersonalizeStudioSheet: React.FC<PersonalizeStudioSheetProps> = ({
   );
 
   useEffect(() => {
-    if (!open) {
+    if (open) {
+      setActiveSection(initialSection);
+    } else {
       stopSirenPreview();
     }
     return () => {
       stopSirenPreview();
     };
-  }, [open, stopSirenPreview]);
+  }, [open, initialSection, stopSirenPreview]);
 
   const handleTestNotificationSample = (
     overrideStyle?: NotificationStyleMode,
@@ -287,7 +397,7 @@ export const PersonalizeStudioSheet: React.FC<PersonalizeStudioSheetProps> = ({
           side="right"
           className="w-full sm:max-w-[420px] p-0 flex flex-col bg-card/95 backdrop-blur-2xl border-l border-border/70"
         >
-          <SheetHeader className="px-5 pt-5 pb-4 border-b border-border/60 text-left">
+          <SheetHeader className="px-5 pt-5 pb-3 border-b border-border/60 text-left space-y-3">
             <div className="flex items-center justify-between gap-2 pr-7">
               <div className="flex items-center gap-2.5">
                 <span className="w-8 h-8 rounded-xl bg-primary/12 text-primary flex items-center justify-center shrink-0">
@@ -319,9 +429,45 @@ export const PersonalizeStudioSheet: React.FC<PersonalizeStudioSheetProps> = ({
                 Padrão
               </Button>
             </div>
+
+            <div
+              className="grid grid-cols-5 gap-1 p-1 rounded-xl bg-secondary/60 border border-border/60"
+              role="tablist"
+              aria-label="Seções de personalização"
+            >
+              {(
+                [
+                  { id: 'all', label: 'Tudo' },
+                  { id: 'visual', label: 'Visual' },
+                  { id: 'sidebar', label: 'Sidebar' },
+                  { id: 'sounds', label: 'Sons' },
+                  { id: 'workflow', label: 'Fluxo' },
+                ] as Array<{ id: StudioSectionId; label: string }>
+              ).map((tab) => {
+                const selected = activeSection === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    onClick={() => setActiveSection(tab.id)}
+                    className={`py-1 rounded-lg text-[11px] font-semibold transition-all ${
+                      selected
+                        ? 'bg-card text-foreground shadow-sm ring-1 ring-border'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
           </SheetHeader>
 
           <div className="flex-1 overflow-y-auto px-5 py-4 space-y-6">
+            {(activeSection === 'all' || activeSection === 'visual') && (
+              <>
             {/* 1. Estilos prontos em 1 clique */}
             <section className="space-y-2.5">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
@@ -540,9 +686,443 @@ export const PersonalizeStudioSheet: React.FC<PersonalizeStudioSheetProps> = ({
                 </div>
               </div>
             </section>
+              </>
+            )}
+
+            {/* Barra Lateral (Sidebar) */}
+            {(activeSection === 'all' || activeSection === 'sidebar') && (
+              <section
+                className={`space-y-4 ${
+                  activeSection === 'all' ? 'pt-2 border-t border-border/60' : ''
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                    <PanelLeft className="w-3.5 h-3.5 text-primary" />
+                    Barra Lateral (Sidebar)
+                  </p>
+                  <span className="text-[10px] font-medium text-muted-foreground">
+                    Ao vivo
+                  </span>
+                </div>
+
+                {/* Mini Prévia Visual da Sidebar */}
+                {(() => {
+                  const previewDark =
+                    resolvedTheme === 'dark' || preferences.sidebarStyle === 'obsidian';
+                  const swatch = (ACCENT_PRESETS[preferences.accent] || ACCENT_PRESETS.blue).swatch;
+                  const barWidthClass =
+                    preferences.sidebarWidth === 'compact'
+                      ? 'w-[86px]'
+                      : preferences.sidebarWidth === 'wide'
+                      ? 'w-[122px]'
+                      : 'w-[104px]';
+                  const barSurfaceClass =
+                    preferences.sidebarStyle === 'obsidian'
+                      ? 'bg-slate-950 border-white/10 text-slate-100'
+                      : preferences.sidebarStyle === 'glass'
+                      ? previewDark
+                        ? 'bg-slate-900/70 backdrop-blur-md border-white/15 text-slate-100'
+                        : 'bg-white/75 backdrop-blur-md border-slate-200 text-slate-900'
+                      : preferences.sidebarStyle === 'floating'
+                      ? previewDark
+                        ? 'bg-slate-900 rounded-lg border-white/15 shadow-lg m-1.5 text-slate-100'
+                        : 'bg-white rounded-lg border-slate-200 shadow-lg m-1.5 text-slate-900'
+                      : preferences.sidebarStyle === 'minimal'
+                      ? previewDark
+                        ? 'bg-black/40 border-white/10 text-slate-200'
+                        : 'bg-slate-50 border-slate-200 text-slate-800'
+                      : previewDark
+                      ? 'bg-slate-900/95 border-white/10 text-slate-100'
+                      : 'bg-slate-50/95 border-slate-200 text-slate-900';
+
+                  return (
+                    <div
+                      className={`relative h-28 rounded-xl border overflow-hidden flex ${
+                        previewDark
+                          ? 'bg-slate-950/60 border-border/70'
+                          : 'bg-slate-100/80 border-border/80'
+                      }`}
+                    >
+                      <div
+                        className={`${barWidthClass} border-r p-2 flex flex-col justify-between transition-all duration-200 shrink-0 ${barSurfaceClass}`}
+                      >
+                        <div className="space-y-1.5">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className="w-3.5 h-3.5 rounded-md shrink-0"
+                              style={{ backgroundColor: swatch }}
+                            />
+                            <span className="h-1.5 w-10 rounded-full bg-current opacity-50" />
+                          </div>
+                          {preferences.sidebarShowSearch && (
+                            <div className="h-3 rounded-md bg-current opacity-10" />
+                          )}
+                          <div className="space-y-1 pt-0.5">
+                            <div
+                              className="relative h-4 rounded-md px-1.5 flex items-center gap-1.5"
+                              style={
+                                preferences.sidebarActiveStyle === 'gradient'
+                                  ? {
+                                      background: `linear-gradient(90deg, ${swatch}, ${swatch}cc)`,
+                                      color: '#fff',
+                                    }
+                                  : preferences.sidebarActiveStyle === 'outline'
+                                  ? {
+                                      border: `1px solid ${swatch}`,
+                                      backgroundColor: `${swatch}14`,
+                                    }
+                                  : {
+                                      backgroundColor: `${swatch}22`,
+                                    }
+                              }
+                            >
+                              {preferences.sidebarActiveStyle === 'beam' && (
+                                <span
+                                  className="absolute left-0 top-1 bottom-1 w-[2.5px] rounded-full"
+                                  style={{ backgroundColor: swatch }}
+                                />
+                              )}
+                              <span
+                                className="w-2 h-2 rounded-sm shrink-0"
+                                style={{
+                                  backgroundColor:
+                                    preferences.sidebarActiveStyle === 'gradient'
+                                      ? '#ffffff'
+                                      : swatch,
+                                }}
+                              />
+                              <span className="h-1.5 w-9 rounded-full bg-current opacity-85" />
+                            </div>
+                            <div className="h-3 px-1.5 flex items-center gap-1.5 opacity-45">
+                              <span className="w-2 h-2 rounded-sm bg-current" />
+                              <span className="h-1.5 w-8 rounded-full bg-current" />
+                            </div>
+                            <div className="h-3 px-1.5 flex items-center gap-1.5 opacity-45">
+                              <span className="w-2 h-2 rounded-sm bg-current" />
+                              <span className="h-1.5 w-6 rounded-full bg-current" />
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 opacity-60">
+                          <span className="w-3 h-3 rounded-full bg-current" />
+                          <span className="h-1.5 w-8 rounded-full bg-current" />
+                        </div>
+                      </div>
+                      <div className="flex-1 p-2.5 flex flex-col justify-between">
+                        <div className="flex items-center justify-between">
+                          <span className="h-2 w-16 rounded-full bg-foreground/15" />
+                          <span className="h-3 w-8 rounded-md bg-foreground/10" />
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <div className="h-10 rounded-lg bg-background/60 border border-border/50" />
+                          <div className="h-10 rounded-lg bg-background/60 border border-border/50" />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Estilo visual da Sidebar */}
+                <div className="space-y-2">
+                  <span className="text-xs font-medium text-foreground">Visual da Sidebar</span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {SIDEBAR_STYLE_OPTIONS.map((opt) => {
+                      const active = preferences.sidebarStyle === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => updatePreferences({ sidebarStyle: opt.id })}
+                          className={`p-2 rounded-xl border text-left transition-all ${
+                            active
+                              ? 'border-primary bg-primary/10 ring-1 ring-primary/30'
+                              : 'border-border/70 bg-background/60 hover:border-primary/40'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[11px] font-bold text-foreground">
+                              {opt.label}
+                            </span>
+                            {active && <Check className="w-3 h-3 text-primary shrink-0" />}
+                          </div>
+                          <p className="text-[10px] text-muted-foreground mt-0.5 truncate">
+                            {opt.subtitle}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Indicador de item ativo */}
+                <div className="space-y-1.5">
+                  <span className="text-xs font-medium text-foreground">Destaque do item ativo</span>
+                  <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-secondary/60 border border-border/60">
+                    {SIDEBAR_ACTIVE_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => updatePreferences({ sidebarActiveStyle: opt.id })}
+                        className={`py-1.5 px-1 rounded-lg text-[10px] font-semibold transition-all ${
+                          preferences.sidebarActiveStyle === opt.id
+                            ? 'bg-card text-foreground shadow-sm ring-1 ring-border'
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Largura e Espaçamento dos itens */}
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1.5">
+                    <span className="text-xs font-medium text-foreground">Largura</span>
+                    <div className="grid grid-cols-3 gap-0.5 p-1 rounded-xl bg-secondary/60 border border-border/60">
+                      {SIDEBAR_WIDTH_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => updatePreferences({ sidebarWidth: opt.id })}
+                          className={`py-1 rounded-lg text-[10px] font-semibold transition-all ${
+                            preferences.sidebarWidth === opt.id
+                              ? 'bg-card text-foreground shadow-sm'
+                              : 'text-muted-foreground hover:text-foreground'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <span className="text-xs font-medium text-foreground">Itens</span>
+                    <div className="grid grid-cols-2 gap-0.5 p-1 rounded-xl bg-secondary/60 border border-border/60">
+                      {(
+                        [
+                          { id: 'compact', label: 'Compacto' },
+                          { id: 'comfortable', label: 'Padrão' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => updatePreferences({ sidebarDensity: opt.id })}
+                          className={`py-1 rounded-lg text-[10px] font-semibold transition-all ${
+                            preferences.sidebarDensity === opt.id
+                              ? 'bg-card text-foreground shadow-sm'
+                              : 'text-muted-foreground hover:text-foreground'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Modo ao recolher */}
+                <div className="space-y-1.5">
+                  <span className="text-xs font-medium text-foreground">
+                    Ao recolher no PC (Ctrl+B)
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {SIDEBAR_COLLAPSE_OPTIONS.map((opt) => {
+                      const active = preferences.sidebarCollapseMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => updatePreferences({ sidebarCollapseMode: opt.id })}
+                          className={`p-2 rounded-xl border text-left transition-all ${
+                            active
+                              ? 'border-primary bg-primary/10 ring-1 ring-primary/30'
+                              : 'border-border/70 bg-background/60 hover:border-primary/40'
+                          }`}
+                        >
+                          <span className="text-[11px] font-bold text-foreground block">
+                            {opt.label}
+                          </span>
+                          <span className="text-[10px] text-muted-foreground block mt-0.5 truncate">
+                            {opt.subtitle}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Elementos da Sidebar */}
+                <div className="space-y-2 pt-1">
+                  <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <div>
+                      <p className="text-xs font-medium text-foreground">Manter menu sempre aberto</p>
+                      <p className="text-[11px] text-muted-foreground">
+                        Se desativado, recolhe após 15s sem uso
+                      </p>
+                    </div>
+                    <Switch
+                      checked={preferences.sidebarPinned}
+                      onCheckedChange={(checked) => updatePreferences({ sidebarPinned: checked })}
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <div>
+                      <p className="text-xs font-medium text-foreground">Filtro rápido &amp; Busca (⌘K)</p>
+                      <p className="text-[11px] text-muted-foreground">
+                        Caixa de filtro instantâneo no topo da barra
+                      </p>
+                    </div>
+                    <Switch
+                      checked={preferences.sidebarShowSearch}
+                      onCheckedChange={(checked) =>
+                        updatePreferences({ sidebarShowSearch: checked })
+                      }
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <div>
+                      <p className="text-xs font-medium text-foreground">Abas de Modo de Trabalho</p>
+                      <p className="text-[11px] text-muted-foreground">
+                        Todos / Chat / NOC / Financeiro
+                      </p>
+                    </div>
+                    <Switch
+                      checked={preferences.sidebarShowWorkspaceModes}
+                      onCheckedChange={(checked) =>
+                        updatePreferences({ sidebarShowWorkspaceModes: checked })
+                      }
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <div>
+                      <p className="text-xs font-medium text-foreground">Status ao vivo NOC &amp; Chat</p>
+                      <p className="text-[11px] text-muted-foreground">
+                        Indicador de rede e não lidas no rodapé
+                      </p>
+                    </div>
+                    <Switch
+                      checked={preferences.sidebarShowStatusCard}
+                      onCheckedChange={(checked) =>
+                        updatePreferences({ sidebarShowStatusCard: checked })
+                      }
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <div>
+                      <p className="text-xs font-medium text-foreground">Badges e contadores</p>
+                      <p className="text-[11px] text-muted-foreground">
+                        Tags 360°, WEB, IA e alertas nos menus
+                      </p>
+                    </div>
+                    <Switch
+                      checked={preferences.sidebarShowBadges}
+                      onCheckedChange={(checked) =>
+                        updatePreferences({ sidebarShowBadges: checked })
+                      }
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <div>
+                      <p className="text-xs font-medium text-foreground">
+                        Lista direta (sem títulos de grupo)
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        Deixa a barra lateral mais curta e enxuta
+                      </p>
+                    </div>
+                    <Switch
+                      checked={preferences.sidebarFlatList}
+                      onCheckedChange={(checked) =>
+                        updatePreferences({ sidebarFlatList: checked })
+                      }
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <div>
+                      <p className="text-xs font-medium text-foreground">
+                        Ocultar perfil no rodapé
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        Ganha mais altura útil para os menus
+                      </p>
+                    </div>
+                    <Switch
+                      checked={preferences.sidebarHideUserCard}
+                      onCheckedChange={(checked) =>
+                        updatePreferences({ sidebarHideUserCard: checked })
+                      }
+                    />
+                  </label>
+                </div>
+
+                {/* Grupos visíveis */}
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-foreground">
+                      Grupos exibidos na Sidebar
+                    </span>
+                    {preferences.hiddenSidebarGroups.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => updatePreferences({ hiddenSidebarGroups: [] })}
+                        className="text-[10px] font-semibold text-primary hover:underline"
+                      >
+                        Mostrar todos
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {SIDEBAR_NAV_GROUPS.map((group) => {
+                      const isHidden = preferences.hiddenSidebarGroups.includes(group.id);
+                      const GroupIcon = group.icon;
+                      return (
+                        <button
+                          key={group.id}
+                          type="button"
+                          onClick={() => {
+                            const nextHidden = isHidden
+                              ? preferences.hiddenSidebarGroups.filter((id) => id !== group.id)
+                              : [...preferences.hiddenSidebarGroups, group.id];
+                            updatePreferences({ hiddenSidebarGroups: nextHidden });
+                          }}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-medium transition-all ${
+                            isHidden
+                              ? 'border-border/60 bg-secondary/40 text-muted-foreground opacity-65'
+                              : 'border-primary/35 bg-primary/10 text-foreground'
+                          }`}
+                        >
+                          <GroupIcon className="w-3 h-3 text-primary shrink-0" />
+                          <span>{group.label}</span>
+                          {isHidden ? (
+                            <EyeOff className="w-3 h-3 opacity-70" />
+                          ) : (
+                            <Eye className="w-3 h-3 text-primary" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </section>
+            )}
 
             {/* 4. Notificações, Sons & Sirene de Rompimento */}
-            <section className="space-y-4 pt-2 border-t border-border/60">
+            {(activeSection === 'all' || activeSection === 'sounds') && (
+            <section
+              className={`space-y-4 ${
+                activeSection === 'all' ? 'pt-2 border-t border-border/60' : ''
+              }`}
+            >
               <div className="flex items-center justify-between gap-2">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
                   <Bell className="w-3.5 h-3.5 text-primary" />
@@ -810,10 +1390,204 @@ export const PersonalizeStudioSheet: React.FC<PersonalizeStudioSheetProps> = ({
                   })}
                 </div>
               </div>
+
+              {/* Som de Erros e Falhas */}
+              <div className="space-y-2 pt-3 border-t border-border/50">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
+                    Som de Erros (Avisos de falha)
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      playErrorPreset(preferences.errorSound, preferences.errorVolume);
+                      toast.error('Exemplo de alerta de erro', {
+                        description: 'Som de erro configurado reproduzido com sucesso.',
+                        duration: 2400,
+                      });
+                    }}
+                    className="h-6 px-2 text-[10px] text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 gap-1"
+                  >
+                    <Play className="w-2.5 h-2.5" />
+                    Testar erro
+                  </Button>
+                </div>
+
+                {preferences.errorSound !== 'none' && (
+                  <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-amber-500/5 border border-amber-500/20">
+                    {preferences.errorVolume === 0 ? (
+                      <VolumeX className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    )}
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={preferences.errorVolume}
+                      onChange={(e) =>
+                        updatePreferences({ errorVolume: Number(e.target.value) })
+                      }
+                      onMouseUp={() =>
+                        playErrorPreset(preferences.errorSound, preferences.errorVolume)
+                      }
+                      onTouchEnd={() =>
+                        playErrorPreset(preferences.errorSound, preferences.errorVolume)
+                      }
+                      aria-label="Volume do som de erro"
+                      className="w-full h-1.5 accent-amber-500 cursor-pointer"
+                    />
+                    <span className="text-[10px] font-mono text-muted-foreground tabular-nums w-8 text-right">
+                      {preferences.errorVolume}%
+                    </span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  {ERROR_SOUND_OPTIONS.map((opt) => {
+                    const active = preferences.errorSound === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          updatePreferences({ errorSound: opt.id });
+                          playErrorPreset(opt.id, preferences.errorVolume);
+                        }}
+                        className={`p-2 rounded-xl border text-left transition-all ${
+                          active
+                            ? 'border-amber-500/70 bg-amber-500/10 ring-1 ring-amber-500/30'
+                            : 'border-border/70 bg-background/60 hover:border-amber-500/40'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[11px] font-bold text-foreground truncate">
+                            {opt.label}
+                          </span>
+                          {opt.id === 'none' ? (
+                            <VolumeX className="w-3 h-3 text-muted-foreground shrink-0" />
+                          ) : active ? (
+                            <Check className="w-3 h-3 text-amber-500 shrink-0" />
+                          ) : (
+                            <Play className="w-2.5 h-2.5 text-muted-foreground/70 shrink-0" />
+                          )}
+                        </div>
+                        <p className="text-[10px] text-muted-foreground mt-0.5 truncate">
+                          {opt.description}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Som de Clique / Teques nos Menus */}
+              <div className="space-y-2 pt-3 border-t border-border/50">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                    <MousePointerClick className="w-3.5 h-3.5 text-primary" />
+                    Teques nos Menus (Cliques e Abas)
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={
+                      preferences.menuClickSound === 'none' || preferences.menuClickVolume === 0
+                    }
+                    onClick={() =>
+                      playMenuClickPreset(preferences.menuClickSound, preferences.menuClickVolume)
+                    }
+                    className="h-6 px-2 text-[10px] text-primary hover:bg-primary/10 gap-1"
+                  >
+                    <Play className="w-2.5 h-2.5" />
+                    Testar clique
+                  </Button>
+                </div>
+
+                {preferences.menuClickSound !== 'none' && (
+                  <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-secondary/50 border border-border/50">
+                    {preferences.menuClickVolume === 0 ? (
+                      <VolumeX className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5 text-primary shrink-0" />
+                    )}
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={preferences.menuClickVolume}
+                      onChange={(e) =>
+                        updatePreferences({ menuClickVolume: Number(e.target.value) })
+                      }
+                      onMouseUp={() =>
+                        playMenuClickPreset(preferences.menuClickSound, preferences.menuClickVolume)
+                      }
+                      onTouchEnd={() =>
+                        playMenuClickPreset(preferences.menuClickSound, preferences.menuClickVolume)
+                      }
+                      aria-label="Volume do som de clique nos menus"
+                      className="w-full h-1.5 accent-primary cursor-pointer"
+                    />
+                    <span className="text-[10px] font-mono text-muted-foreground tabular-nums w-8 text-right">
+                      {preferences.menuClickVolume}%
+                    </span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  {MENU_CLICK_SOUND_OPTIONS.map((opt) => {
+                    const active = preferences.menuClickSound === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          updatePreferences({ menuClickSound: opt.id });
+                          playMenuClickPreset(opt.id, preferences.menuClickVolume);
+                        }}
+                        className={`p-2 rounded-xl border text-left transition-all ${
+                          active
+                            ? 'border-primary bg-primary/10 ring-1 ring-primary/30'
+                            : 'border-border/70 bg-background/60 hover:border-primary/40'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[11px] font-bold text-foreground truncate">
+                            {opt.label}
+                          </span>
+                          {opt.id === 'none' ? (
+                            <VolumeX className="w-3 h-3 text-muted-foreground shrink-0" />
+                          ) : active ? (
+                            <Check className="w-3 h-3 text-primary shrink-0" />
+                          ) : (
+                            <Play className="w-2.5 h-2.5 text-muted-foreground/70 shrink-0" />
+                          )}
+                        </div>
+                        <p className="text-[10px] text-muted-foreground mt-0.5 truncate">
+                          {opt.description}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </section>
+            )}
 
             {/* 4. Tela Inicial & Simplicidade */}
-            <section className="space-y-3.5 pt-2 border-t border-border/60">
+            {(activeSection === 'all' || activeSection === 'workflow') && (
+              <>
+            <section
+              className={`space-y-3.5 ${
+                activeSection === 'all' ? 'pt-2 border-t border-border/60' : ''
+              }`}
+            >
               <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
                 <Home className="w-3.5 h-3.5 text-primary" />
                 Fluxo de Trabalho
@@ -862,6 +1636,23 @@ export const PersonalizeStudioSheet: React.FC<PersonalizeStudioSheetProps> = ({
               </div>
 
               <div className="space-y-2.5 pt-1">
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <div>
+                    <p className="text-xs font-medium text-foreground">
+                      Modo Enxuto (Interface Limpa)
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">
+                      Cabeçalho mais fino, menos sombras e foco no conteúdo
+                    </p>
+                  </div>
+                  <Switch
+                    checked={preferences.leanMode}
+                    onCheckedChange={(checked) =>
+                      updatePreferences({ leanMode: checked })
+                    }
+                  />
+                </label>
+
                 <label className="flex items-center justify-between gap-3 cursor-pointer">
                   <div>
                     <p className="text-xs font-medium text-foreground">Topo silencioso (Status unificado)</p>
@@ -1059,6 +1850,8 @@ export const PersonalizeStudioSheet: React.FC<PersonalizeStudioSheetProps> = ({
                 )}
               </div>
             </section>
+              </>
+            )}
           </div>
         </SheetContent>
       </Sheet>

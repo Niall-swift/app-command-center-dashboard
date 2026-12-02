@@ -11,12 +11,20 @@ import { GlobalNetworkAlertPill } from './GlobalNetworkAlertPill';
 import { ZapiHealthPill } from './ZapiHealthPill';
 import { SystemHealthPill } from './SystemHealthPill';
 import { MobileBottomDock } from './MobileBottomDock';
-import { IspfyWebviewKeepAliveLayer } from '@/components/ispfy/IspfyWebViewKeepAlive';
-import { usePwaInstall } from '@/hooks/usePwaInstall';
-import { useUiPreferences } from '@/contexts/UiPreferencesContext';
-import { useAuth } from '@/contexts/AuthContext';
-
 const LazyChatKeepAlive = lazy(() => import('@/pages/Chat'));
+
+const LazyIspfyWebviewKeepAliveLayer = lazy(() =>
+  import('@/components/ispfy/IspfyWebViewKeepAlive').then((module) => ({
+    default: module.IspfyWebviewKeepAliveLayer,
+  }))
+);
+import { usePwaInstall } from '@/hooks/usePwaInstall';
+import {
+  SIDEBAR_WIDTH_VALUES,
+  useUiPreferences,
+} from '@/contexts/UiPreferencesContext';
+import type { StudioSectionId } from './PersonalizeStudioSheet';
+import { useAuth } from '@/contexts/AuthContext';
 
 const loadGlobalCommandPalette = () =>
   import('./GlobalCommandPalette').then((module) => ({
@@ -78,17 +86,30 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
   const [commandOpen, setCommandOpen] = useState(false);
   const [studioMounted, setStudioMounted] = useState(false);
   const [studioOpen, setStudioOpen] = useState(false);
+  const [studioSection, setStudioSection] = useState<StudioSectionId>('all');
   const { canInstall, promptInstall } = usePwaInstall();
 
   const isChatRoute = location.pathname === '/chat';
   const canAccessChat = canAccessRoute('/chat');
   const [chatEverVisited, setChatEverVisited] = useState(() => isChatRoute && canAccessChat);
 
+  const isIspfyWebRoute = location.pathname === '/ispfy/web';
+  const canAccessIspfyWeb = canAccessRoute('/ispfy/web');
+  const [ispfyWebEverVisited, setIspfyWebEverVisited] = useState(
+    () => isIspfyWebRoute && canAccessIspfyWeb
+  );
+
   useEffect(() => {
     if (isChatRoute && canAccessChat) {
       setChatEverVisited(true);
     }
   }, [isChatRoute, canAccessChat]);
+
+  useEffect(() => {
+    if (isIspfyWebRoute && canAccessIspfyWeb) {
+      setIspfyWebEverVisited(true);
+    }
+  }, [isIspfyWebRoute, canAccessIspfyWeb]);
 
   const openCommandPalette = useCallback(() => {
     setPaletteMounted(true);
@@ -99,7 +120,8 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
     void loadGlobalCommandPalette();
   }, []);
 
-  const openPersonalizeStudio = useCallback(() => {
+  const openPersonalizeStudio = useCallback((section: StudioSectionId = 'all') => {
+    setStudioSection(section);
     setStudioMounted(true);
     setStudioOpen(true);
   }, []);
@@ -127,16 +149,28 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
   };
 
   const isDark = resolvedTheme === 'dark';
-  const isIspfyWebRoute = location.pathname === '/ispfy/web';
+
+  const sidebarWidthCss =
+    SIDEBAR_WIDTH_VALUES[preferences.sidebarWidth] || SIDEBAR_WIDTH_VALUES.default;
 
   return (
-    <SidebarProvider>
+    <SidebarProvider
+      style={
+        {
+          '--sidebar-width': sidebarWidthCss,
+          '--sidebar-width-icon': '3.75rem',
+        } as React.CSSProperties
+      }
+    >
       <div
         className={`flex w-full bg-background text-foreground transition-colors duration-200 antialiased ${
           isIspfyWebRoute ? 'h-screen overflow-hidden' : 'min-h-screen'
         }`}
       >
-        <AppSidebar onOpenGlobalSearch={openCommandPalette} />
+        <AppSidebar
+          onOpenGlobalSearch={openCommandPalette}
+          onOpenPersonalizeSidebar={() => openPersonalizeStudio('sidebar')}
+        />
         <main
           className={`flex-1 flex flex-col min-w-0 avl-canvas-bg ${
             isIspfyWebRoute ? 'h-screen min-h-0 overflow-hidden' : ''
@@ -144,26 +178,30 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
         >
           <header
             data-avl-header="true"
-            className="sticky top-0 z-30 shrink-0 bg-background/75 backdrop-blur-2xl border-b border-border/55 px-4 md:px-6 py-2.5 flex items-center justify-between gap-3 transition-colors duration-200"
+            className={`sticky top-0 z-30 shrink-0 bg-background/75 backdrop-blur-2xl border-b border-border/55 px-4 md:px-6 flex items-center justify-between gap-3 transition-colors duration-200 ${
+              preferences.leanMode ? 'py-1.5' : 'py-2.5'
+            }`}
           >
             <div className="flex items-center gap-3 min-w-0">
               <SidebarTrigger className="text-muted-foreground hover:text-foreground hover:bg-secondary/80 rounded-xl transition-colors" />
               <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-[10px] font-semibold text-muted-foreground tracking-wide uppercase">
-                  <span className="text-primary font-bold">AVL</span>
-                  {currentInfo.category && (
-                    <>
-                      <ChevronRight className="w-3 h-3 opacity-50 shrink-0" />
-                      <span className="truncate">{currentInfo.category}</span>
-                    </>
-                  )}
-                </div>
+                {!preferences.leanMode && (
+                  <div className="flex items-center gap-1.5 text-[10px] font-semibold text-muted-foreground tracking-wide uppercase">
+                    <span className="text-primary font-bold">AVL</span>
+                    {currentInfo.category && (
+                      <>
+                        <ChevronRight className="w-3 h-3 opacity-50 shrink-0" />
+                        <span className="truncate">{currentInfo.category}</span>
+                      </>
+                    )}
+                  </div>
+                )}
                 <div className="flex items-center gap-2">
                   <h1 className="text-[15px] md:text-[17px] font-bold text-foreground tracking-tight truncate leading-tight">
                     {currentInfo.title}
                   </h1>
                 </div>
-                {preferences.showHeaderSubtitle && (
+                {!preferences.leanMode && preferences.showHeaderSubtitle && (
                   <p className="text-xs text-muted-foreground truncate hidden xl:block mt-0.5 font-normal">
                     {currentInfo.subtitle}
                   </p>
@@ -226,18 +264,21 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
                 </Button>
               )}
 
-              {/* Estúdio Personalizar (aparência, fonte, densidade, tela inicial e PIN) */}
+              {/* Estúdio Personalizar (aparência, sidebar, fonte, densidade e PIN) */}
               <Button
                 variant="outline"
                 size="sm"
-                onClick={openPersonalizeStudio}
+                data-avl-menu-click="true"
+                onClick={() => openPersonalizeStudio('all')}
                 onMouseEnter={preloadPersonalizeStudio}
                 onFocus={preloadPersonalizeStudio}
                 className="h-9 px-2.5 sm:px-3 rounded-xl border-border/70 bg-background/70 hover:bg-secondary/80 text-foreground gap-1.5 transition-all text-xs font-medium"
                 title="Personalizar cores, tema OLED, tamanho da fonte, tela inicial e bloqueio"
               >
                 <Palette className="w-4 h-4 text-primary shrink-0" />
-                <span className="hidden 2xl:inline">Personalizar</span>
+                {!preferences.leanMode && (
+                  <span className="hidden 2xl:inline">Personalizar</span>
+                )}
               </Button>
 
               {/* Alternância rápida Claro / Escuro */}
@@ -266,7 +307,11 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
                 : 'flex-1 p-3.5 sm:p-4 md:p-[var(--avl-main-pad)] pb-24 md:pb-[var(--avl-main-pad)] min-w-0 overflow-x-hidden'
             }
           >
-            <IspfyWebviewKeepAliveLayer />
+            {ispfyWebEverVisited && canAccessIspfyWeb && (
+              <Suspense fallback={null}>
+                <LazyIspfyWebviewKeepAliveLayer />
+              </Suspense>
+            )}
             {chatEverVisited && canAccessChat && (
               <div className={isChatRoute ? 'block' : 'hidden'} aria-hidden={!isChatRoute}>
                 <Suspense
@@ -300,7 +345,11 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
         )}
         {studioMounted && (
           <Suspense fallback={null}>
-            <LazyPersonalizeStudioSheet open={studioOpen} onOpenChange={setStudioOpen} />
+            <LazyPersonalizeStudioSheet
+              open={studioOpen}
+              onOpenChange={setStudioOpen}
+              initialSection={studioSection}
+            />
           </Suspense>
         )}
       </div>

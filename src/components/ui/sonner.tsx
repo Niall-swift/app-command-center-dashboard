@@ -1,9 +1,11 @@
+import { useEffect, useRef } from "react"
 import { useTheme } from "next-themes"
-import { Toaster as Sonner, toast } from "sonner"
+import { Toaster as Sonner, toast, useSonner } from "sonner"
 import {
   useOptionalUiPreferences,
   type NotificationStyleMode,
 } from "@/contexts/UiPreferencesContext"
+import { playConfiguredErrorSound } from "@/utils/soundEngine"
 
 type ToasterProps = React.ComponentProps<typeof Sonner>
 
@@ -23,6 +25,22 @@ const SONNER_STYLE_CLASSES: Record<NotificationStyleMode, string> = {
 const Toaster = ({ position, richColors, ...props }: ToasterProps) => {
   const { theme = "system" } = useTheme()
   const uiPrefs = useOptionalUiPreferences()
+  const { toasts } = useSonner()
+  const seenErrorToastIdsRef = useRef<Set<string | number>>(new Set())
+
+  useEffect(() => {
+    for (const t of toasts) {
+      if (t.type === "error" && !seenErrorToastIdsRef.current.has(t.id)) {
+        seenErrorToastIdsRef.current.add(t.id)
+        if (seenErrorToastIdsRef.current.size > 100) {
+          seenErrorToastIdsRef.current.clear()
+          seenErrorToastIdsRef.current.add(t.id)
+        }
+        playConfiguredErrorSound()
+      }
+    }
+  }, [toasts])
+
   const styleMode = uiPrefs?.preferences.notificationStyle ?? "modern"
   const activePosition = uiPrefs?.preferences.notificationPosition ?? position ?? "top-right"
   const useRichColors =

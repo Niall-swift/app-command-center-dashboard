@@ -57,7 +57,7 @@ import { prefetchRoute } from '@/config/routePrefetch';
 import {
   isAvlDesktopRuntime,
   openIspfyDockedWindow,
-} from '@/components/ispfy/IspfyWebViewKeepAlive';
+} from '@/utils/ispfyDesktopBridge';
 
 interface QuickClientDrawerSheetProps {
   open: boolean;
