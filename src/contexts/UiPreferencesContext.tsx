@@ -36,6 +36,7 @@ export type SidebarActiveStyleMode = 'beam' | 'gradient' | 'soft' | 'outline';
 export type SidebarWidthMode = 'compact' | 'default' | 'wide';
 export type SidebarCollapseMode = 'icon' | 'offcanvas';
 export type SidebarItemDensity = 'compact' | 'comfortable';
+export type HeaderStyleMode = 'modern' | 'glass' | 'floating' | 'minimal';
 
 export const SIDEBAR_WIDTH_VALUES: Record<SidebarWidthMode, string> = {
   compact: '14.5rem',
@@ -124,6 +125,11 @@ export interface UiPreferences {
   radius: RadiusMode;
   canvasPattern: CanvasPatternMode;
   showHeaderSubtitle: boolean;
+  headerStyle: HeaderStyleMode;
+  headerCompact: boolean;
+  headerShowIcon: boolean;
+  headerShowSearch: boolean;
+  headerShowThemeToggle: boolean;
   showQuickOsFab: boolean;
   headerCompactStatus: boolean;
   reducedMotion: boolean;
@@ -240,6 +246,11 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   radius: 'soft',
   canvasPattern: 'clean',
   showHeaderSubtitle: false,
+  headerStyle: 'modern',
+  headerCompact: false,
+  headerShowIcon: true,
+  headerShowSearch: true,
+  headerShowThemeToggle: true,
   showQuickOsFab: true,
   headerCompactStatus: true,
   reducedMotion: false,
@@ -348,6 +359,7 @@ const VALID_SIDEBAR_ACTIVE_STYLES = new Set<SidebarActiveStyleMode>([
 const VALID_SIDEBAR_WIDTHS = new Set<SidebarWidthMode>(['compact', 'default', 'wide']);
 const VALID_SIDEBAR_COLLAPSE = new Set<SidebarCollapseMode>(['icon', 'offcanvas']);
 const VALID_SIDEBAR_DENSITIES = new Set<SidebarItemDensity>(['compact', 'comfortable']);
+const VALID_HEADER_STYLES = new Set<HeaderStyleMode>(['modern', 'glass', 'floating', 'minimal']);
 const VALID_GROUP_IDS = new Set(['noc', 'atendimento', 'ispfy_financeiro', 'engajamento', 'sistema']);
 
 function clampPercent(val: unknown, fallback: number): number {
@@ -403,6 +415,27 @@ function sanitizePreferences(raw: unknown): UiPreferences {
       typeof obj.showHeaderSubtitle === 'boolean'
         ? obj.showHeaderSubtitle
         : DEFAULT_UI_PREFERENCES.showHeaderSubtitle,
+    headerStyle:
+      typeof obj.headerStyle === 'string' &&
+      VALID_HEADER_STYLES.has(obj.headerStyle as HeaderStyleMode)
+        ? (obj.headerStyle as HeaderStyleMode)
+        : DEFAULT_UI_PREFERENCES.headerStyle,
+    headerCompact:
+      typeof obj.headerCompact === 'boolean'
+        ? obj.headerCompact
+        : DEFAULT_UI_PREFERENCES.headerCompact,
+    headerShowIcon:
+      typeof obj.headerShowIcon === 'boolean'
+        ? obj.headerShowIcon
+        : DEFAULT_UI_PREFERENCES.headerShowIcon,
+    headerShowSearch:
+      typeof obj.headerShowSearch === 'boolean'
+        ? obj.headerShowSearch
+        : DEFAULT_UI_PREFERENCES.headerShowSearch,
+    headerShowThemeToggle:
+      typeof obj.headerShowThemeToggle === 'boolean'
+        ? obj.headerShowThemeToggle
+        : DEFAULT_UI_PREFERENCES.headerShowThemeToggle,
     showQuickOsFab:
       typeof obj.showQuickOsFab === 'boolean'
         ? obj.showQuickOsFab
@@ -641,6 +674,7 @@ export const UiPreferencesProvider: React.FC<{ children: React.ReactNode }> = ({
     root.dataset.reducedMotion = preferences.reducedMotion ? 'true' : 'false';
     root.dataset.notificationStyle = preferences.notificationStyle;
     root.dataset.sidebarStyle = preferences.sidebarStyle;
+    root.dataset.headerStyle = preferences.headerStyle;
     root.dataset.leanMode = preferences.leanMode ? 'true' : 'false';
 
     syncRuntimeSoundSettings({

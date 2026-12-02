@@ -51,6 +51,7 @@ import {
   type AutoLockMinutes,
   type DensityMode,
   type FontScaleMode,
+  type HeaderStyleMode,
   type NotificationPositionMode,
   type NotificationStyleMode,
   type RadiusMode,
@@ -105,6 +106,9 @@ const QUICK_PROFILES = [
       canvasPattern: 'clean' as const,
       showHeaderSubtitle: false,
       leanMode: false,
+      headerStyle: 'glass' as HeaderStyleMode,
+      headerCompact: false,
+      headerShowIcon: true,
       sidebarStyle: 'glass' as SidebarStyleMode,
       sidebarActiveStyle: 'beam' as SidebarActiveStyleMode,
       sidebarFlatList: false,
@@ -125,6 +129,9 @@ const QUICK_PROFILES = [
       canvasPattern: 'clean' as const,
       showHeaderSubtitle: false,
       leanMode: false,
+      headerStyle: 'floating' as HeaderStyleMode,
+      headerCompact: false,
+      headerShowIcon: true,
       sidebarStyle: 'floating' as SidebarStyleMode,
       sidebarActiveStyle: 'gradient' as SidebarActiveStyleMode,
       sidebarFlatList: false,
@@ -145,6 +152,9 @@ const QUICK_PROFILES = [
       canvasPattern: 'clean' as const,
       showHeaderSubtitle: false,
       leanMode: false,
+      headerStyle: 'modern' as HeaderStyleMode,
+      headerCompact: true,
+      headerShowIcon: true,
       sidebarStyle: 'obsidian' as SidebarStyleMode,
       sidebarActiveStyle: 'outline' as SidebarActiveStyleMode,
       sidebarDensity: 'compact' as SidebarItemDensity,
@@ -166,6 +176,9 @@ const QUICK_PROFILES = [
       canvasPattern: 'clean' as const,
       showHeaderSubtitle: true,
       leanMode: false,
+      headerStyle: 'modern' as HeaderStyleMode,
+      headerCompact: false,
+      headerShowIcon: true,
       sidebarStyle: 'modern' as SidebarStyleMode,
       sidebarWidth: 'wide' as SidebarWidthMode,
       sidebarActiveStyle: 'gradient' as SidebarActiveStyleMode,
@@ -189,6 +202,9 @@ const QUICK_PROFILES = [
       showHeaderSubtitle: false,
       headerCompactStatus: true,
       leanMode: true,
+      headerStyle: 'minimal' as HeaderStyleMode,
+      headerCompact: true,
+      headerShowIcon: false,
       sidebarStyle: 'minimal' as SidebarStyleMode,
       sidebarWidth: 'compact' as SidebarWidthMode,
       sidebarActiveStyle: 'soft' as SidebarActiveStyleMode,
@@ -199,6 +215,17 @@ const QUICK_PROFILES = [
       sidebarFlatList: true,
     },
   },
+];
+
+const HEADER_STYLE_OPTIONS: Array<{
+  id: HeaderStyleMode;
+  label: string;
+  subtitle: string;
+}> = [
+  { id: 'modern', label: 'Moderno', subtitle: 'Translúcido padrão' },
+  { id: 'glass', label: 'Glass Apple', subtitle: 'Vidro com brilho suave' },
+  { id: 'floating', label: 'Flutuante', subtitle: 'Barra suspensa em ilha' },
+  { id: 'minimal', label: 'Minimalista', subtitle: 'Plano e discreto' },
 ];
 
 const AUTO_LOCK_OPTIONS: Array<{ value: AutoLockMinutes; label: string }> = [
@@ -441,7 +468,7 @@ export const PersonalizeStudioSheet: React.FC<PersonalizeStudioSheetProps> = ({
                   { id: 'visual', label: 'Visual' },
                   { id: 'sidebar', label: 'Sidebar' },
                   { id: 'sounds', label: 'Sons' },
-                  { id: 'workflow', label: 'Fluxo' },
+                  { id: 'workflow', label: 'Topo/Fluxo' },
                 ] as Array<{ id: StudioSectionId; label: string }>
               ).map((tab) => {
                 const selected = activeSection === tab.id;
@@ -1636,6 +1663,39 @@ export const PersonalizeStudioSheet: React.FC<PersonalizeStudioSheetProps> = ({
               </div>
 
               <div className="space-y-2.5 pt-1">
+                <div className="space-y-2 pb-2 border-b border-border/50">
+                  <span className="text-xs font-semibold text-foreground block">
+                    Estilo do Cabeçalho (Topo)
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {HEADER_STYLE_OPTIONS.map((opt) => {
+                      const active = preferences.headerStyle === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => updatePreferences({ headerStyle: opt.id })}
+                          className={`p-2 rounded-xl border text-left transition-all ${
+                            active
+                              ? 'border-primary bg-primary/10 ring-1 ring-primary/30'
+                              : 'border-border/70 bg-background/60 hover:border-primary/40'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[11px] font-bold text-foreground">
+                              {opt.label}
+                            </span>
+                            {active && <Check className="w-3 h-3 text-primary shrink-0" />}
+                          </div>
+                          <p className="text-[10px] text-muted-foreground mt-0.5 truncate">
+                            {opt.subtitle}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <label className="flex items-center justify-between gap-3 cursor-pointer">
                   <div>
                     <p className="text-xs font-medium text-foreground">
@@ -1649,6 +1709,66 @@ export const PersonalizeStudioSheet: React.FC<PersonalizeStudioSheetProps> = ({
                     checked={preferences.leanMode}
                     onCheckedChange={(checked) =>
                       updatePreferences({ leanMode: checked })
+                    }
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <div>
+                    <p className="text-xs font-medium text-foreground">Cabeçalho fino (Compacto)</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      Reduz altura da barra superior sem ativar o modo enxuto
+                    </p>
+                  </div>
+                  <Switch
+                    checked={preferences.headerCompact}
+                    onCheckedChange={(checked) =>
+                      updatePreferences({ headerCompact: checked })
+                    }
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <div>
+                    <p className="text-xs font-medium text-foreground">Ícone da tela no topo</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      Exibe o crachá do módulo ao lado do título
+                    </p>
+                  </div>
+                  <Switch
+                    checked={preferences.headerShowIcon}
+                    onCheckedChange={(checked) =>
+                      updatePreferences({ headerShowIcon: checked })
+                    }
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <div>
+                    <p className="text-xs font-medium text-foreground">Busca rápida (⌘K) no topo</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      Mantém ou oculta a barra de pesquisa superior
+                    </p>
+                  </div>
+                  <Switch
+                    checked={preferences.headerShowSearch}
+                    onCheckedChange={(checked) =>
+                      updatePreferences({ headerShowSearch: checked })
+                    }
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <div>
+                    <p className="text-xs font-medium text-foreground">Botão Claro/Escuro no topo</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      Atalho rápido de tema ao lado do perfil
+                    </p>
+                  </div>
+                  <Switch
+                    checked={preferences.headerShowThemeToggle}
+                    onCheckedChange={(checked) =>
+                      updatePreferences({ headerShowThemeToggle: checked })
                     }
                   />
                 </label>
