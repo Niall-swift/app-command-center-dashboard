@@ -124,6 +124,7 @@ const TTL_OLTS_MS = 30 * 60 * 1000; // 30 min (SmartOLT warns never to poll get_
 const TTL_OLT_HEALTH_MS = 3 * 60 * 1000; // 3 min
 const TTL_ONU_STATUSES_MS = 2 * 60 * 1000; // 2 min
 const TTL_ONU_SIGNALS_MS = 5 * 60 * 1000; // 5 min
+const TTL_ONU_DETAILS_MS = 15 * 60 * 1000; // 15 min (detalhes/VLAN da ONT)
 const TTL_UNCONFIGURED_MS = 60 * 1000; // 1 min
 const TTL_GPS_MS = 30 * 60 * 1000; // 30 min (strict SmartOLT rate limit)
 
@@ -230,6 +231,104 @@ function pickPrimaryRx(sig1310?: string, sig1490?: string): number | null {
 
 function getEffectiveRxDbm(onu: EnrichedSmartOltOnu): number | null {
   return onu.rx_power_numeric ?? onu.olt_rx_power_numeric;
+}
+
+interface ExtractedServicePort {
+  service_port: string;
+  vlan: string;
+  cvlan: string;
+  svlan: string;
+  tag_transform_mode: string;
+  download_speed: string;
+  upload_speed: string;
+}
+
+function normalizeVlanValue(val: unknown): string {
+  const s = String(val ?? "").trim();
+  if (!s || s === "-" || s === "0" || s.toLowerCase() === "none" || s.toLowerCase() === "null") {
+    return "";
+  }
+  return s;
+}
+
+function extractOnuVlanSummary(detailsObj: Record<string, unknown> | null): {
+  primaryVlan: string;
+  vlans: string[];
+  servicePorts: ExtractedServicePort[];
+} {
+  if (!detailsObj) {
+    return { primaryVlan: "", vlans: [], servicePorts: [] };
+  }
+
+  const rawPorts = Array.isArray(detailsObj.service_ports) ? detailsObj.service_ports : [];
+  const servicePorts: ExtractedServicePort[] = [];
+  const vlanSet = new Set<string>();
+
+  for (const item of rawPorts) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const vlan = normalizeVlanValue(rec.vlan ?? rec.vlan_id ?? rec.vlanid);
+    const cvlan = normalizeVlanValue(rec.cvlan);
+    const svlan = normalizeVlanValue(rec.svlan);
+    if (vlan) vlanSet.add(vlan);
+    if (svlan && cvlan) {
+      vlanSet.add(`S:${svlan}/C:${cvlan}`);
+    } else if (svlan) {
+      vlanSet.add(`S:${svlan}`);
+    } else if (cvlan) {
+      vlanSet.add(`C:${cvlan}`);
+    }
+    servicePorts.push({
+      service_port: String(rec.service_port ?? rec.id ?? "").trim(),
+      vlan,
+      cvlan,
+      svlan,
+      tag_transform_mode: String(rec.tag_transform_mode ?? "").trim(),
+      download_speed: String(rec.download_speed ?? "").trim(),
+      upload_speed: String(rec.upload_speed ?? "").trim(),
+    });
+  }
+
+  for (const candidateKey of [
+    "vlan",
+    "vlan_id",
+    "wan_vlan",
+    "mgmt_ip_vlan",
+    "internet_vlan",
+    "svlan",
+    "cvlan",
+    "voip_vlan",
+    "iptv_vlan",
+  ]) {
+    const val = normalizeVlanValue(detailsObj[candidateKey]);
+    if (val) vlanSet.add(val);
+  }
+
+  const vlans = Array.from(vlanSet);
+  const primaryVlan =
+    servicePorts.find((sp) => sp.vlan)?.vlan ||
+    normalizeVlanValue(detailsObj.vlan ?? detailsObj.wan_vlan ?? detailsObj.mgmt_ip_vlan) ||
+    vlans[0] ||
+    "";
+
+  return { primaryVlan, vlans, servicePorts };
+}
+
+async function getOnuDetailsCached(
+  externalId: string,
+  forceFresh = false
+): Promise<Record<string, unknown> | null> {
+  const res = await fetchSmartOltJson<{
+    status?: boolean;
+    onu_details?: Record<string, unknown>;
+    response?: Record<string, unknown>;
+  }>(`/onu/get_onu_details/${encodeURIComponent(externalId)}`, {
+    cacheKey: `onu_details:${externalId}`,
+    ttlMs: TTL_ONU_DETAILS_MS,
+    forceFresh,
+    timeoutMs: 15000,
+  });
+  return res?.onu_details || res?.response || null;
 }
 
 async function getOltsList(forceFresh = false): Promise<RawSmartOltOlt[]> {
@@ -776,6 +875,23 @@ export const smartOltProxy = functions
       }
 
       // ------------------------------------------------------------------
+      // GET /onu-vlan/:externalId -> VLANs / Service Ports da ONT (com cache 15min)
+      // ------------------------------------------------------------------
+      if (req.method === "GET" && reqPath.startsWith("/onu-vlan/")) {
+        const externalId = decodeURIComponent(reqPath.slice("/onu-vlan/".length));
+        const forceFresh = req.query.fresh === "1";
+        const detailsObj = await getOnuDetailsCached(externalId, forceFresh);
+        const vlanSummary = extractOnuVlanSummary(detailsObj);
+        res.status(200).json({
+          status: Boolean(detailsObj),
+          vlan: vlanSummary.primaryVlan,
+          vlans: vlanSummary.vlans,
+          service_ports: vlanSummary.servicePorts,
+        });
+        return;
+      }
+
+      // ------------------------------------------------------------------
       // GET /onu-diagnostics/:externalId -> Diagnóstico profundo da ONT
       // ------------------------------------------------------------------
       if (req.method === "GET" && reqPath.startsWith("/onu-diagnostics/")) {
@@ -832,12 +948,7 @@ export const smartOltProxy = functions
             }>(`/onu/get_onu_speed_profiles/${encodeURIComponent(externalId)}`, {
               timeoutMs: 15000,
             }),
-            fetchSmartOltJson<{
-              status?: boolean;
-              onu_details?: Record<string, unknown>;
-            }>(`/onu/get_onu_details/${encodeURIComponent(externalId)}`, {
-              timeoutMs: 15000,
-            }),
+            getOnuDetailsCached(externalId, live),
           ]);
 
         const baseOnu =
@@ -891,9 +1002,14 @@ export const smartOltProxy = functions
         }
 
         const detailsObj =
-          detailsRes.status === "fulfilled" && detailsRes.value?.onu_details
-            ? detailsRes.value.onu_details
-            : null;
+          detailsRes.status === "fulfilled" ? detailsRes.value : null;
+        const vlanSummary = extractOnuVlanSummary(detailsObj);
+        if (vlanSummary.primaryVlan) {
+          (onu as EnrichedSmartOltOnu & { vlan?: string; vlans?: string[] }).vlan =
+            vlanSummary.primaryVlan;
+          (onu as EnrichedSmartOltOnu & { vlan?: string; vlans?: string[] }).vlans =
+            vlanSummary.vlans;
+        }
 
         res.status(200).json({
           status: true,
@@ -907,6 +1023,9 @@ export const smartOltProxy = functions
                 administrative_status: String(detailsObj.administrative_status || ""),
                 authorization_date: String(detailsObj.authorization_date || ""),
                 catv: String(detailsObj.catv || ""),
+                vlan: vlanSummary.primaryVlan,
+                vlans: vlanSummary.vlans,
+                service_ports: vlanSummary.servicePorts,
               }
             : null,
           speed_profiles:

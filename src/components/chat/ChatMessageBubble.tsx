@@ -59,7 +59,7 @@ const ChatMessageBubbleInner: React.FC<ChatMessageBubbleProps> = ({
   onScrollToMessage,
 }) => {
   return (
-    <div style={{ contentVisibility: 'auto', containIntrinsicSize: '76px' }}>
+    <div className="relative hover:z-40 focus-within:z-40">
       {showDayDivider && (
         <div className="flex justify-center my-3">
           <span className="px-3 py-1 rounded-full text-[10px] font-semibold bg-card/95 border border-border/70 text-muted-foreground shadow-sm">
@@ -70,7 +70,7 @@ const ChatMessageBubbleInner: React.FC<ChatMessageBubbleProps> = ({
 
       <div
         data-msg-id={message.id}
-        className={`relative hover:z-40 focus-within:z-40 flex ${message.fromMe ? 'justify-end' : 'justify-start'} ${
+        className={`relative flex ${message.fromMe ? 'justify-end' : 'justify-start'} ${
           message.isPrivate ? 'my-2.5' : isGroupedWithPrev ? 'mt-1' : 'mt-3'
         } ${message.reaction ? 'mb-4' : ''}`}
       >

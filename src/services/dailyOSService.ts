@@ -64,6 +64,47 @@ export const getBrazilTimeFormatted = (date: Date = new Date()): string => {
 };
 
 /**
+ * Retorna data e horário formatados no padrão brasileiro: DD/MM/YYYY às HH:mm.
+ */
+export const getBrazilDateTimeFormatted = (date: Date = new Date()): string =>
+  `${getBrazilDateFormatted(date)} às ${getBrazilTimeFormatted(date)}`;
+
+/**
+ * Resolve o nome legível do operador logado a partir do AuthContext.
+ */
+export const resolveOsOperatorName = (sources: {
+  panelName?: string | null;
+  userDataDisplayName?: string | null;
+  userDataName?: string | null;
+  userDisplayName?: string | null;
+  userEmail?: string | null;
+}): string => {
+  const candidates = [
+    sources.panelName,
+    sources.userDataDisplayName,
+    sources.userDataName,
+    sources.userDisplayName,
+  ];
+  for (const candidate of candidates) {
+    const cleaned = candidate?.trim();
+    if (cleaned) return cleaned;
+  }
+  const emailPrefix = sources.userEmail?.split('@')[0]?.trim();
+  if (emailPrefix) return emailPrefix;
+  return 'Operador';
+};
+
+/**
+ * Extrai o nome de quem abriu a O.S. quando salvo no texto/descrição do chamado ISPFY.
+ */
+export const extractOpenedByFromText = (text?: string | null): string | null => {
+  if (!text) return null;
+  const match = text.match(/Abert[ao]\s+por:\s*([^\n\r(|]+?)(?:\s+em\s+\d{2}\/\d{2}\/\d{4}|\s+às\s+\d{2}:\d{2}|$)/i);
+  const name = match?.[1]?.trim();
+  return name || null;
+};
+
+/**
  * Formata o número sequencial diário (ex: 1 -> "01", 12 -> "12").
  */
 export const formatDailyNumber = (n: number): string => {
@@ -169,6 +210,9 @@ class DailyOSService {
       observation?: string;
       wifiSsid?: string;
       wifiPassword?: string;
+      vlan?: string;
+      openedBy?: string;
+      openedByEmail?: string;
       whatsappSent?: boolean;
       whatsappGroup?: string;
       fullMessage?: string;
@@ -200,9 +244,12 @@ class DailyOSService {
       observation: orderInput.observation,
       wifiSsid: orderInput.wifiSsid,
       wifiPassword: orderInput.wifiPassword,
+      ...(orderInput.vlan?.trim() ? { vlan: orderInput.vlan.trim() } : {}),
       createdAt: now.toISOString(),
       timeStr,
       dateStr,
+      ...(orderInput.openedBy?.trim() ? { openedBy: orderInput.openedBy.trim() } : {}),
+      ...(orderInput.openedByEmail?.trim() ? { openedByEmail: orderInput.openedByEmail.trim() } : {}),
       whatsappSent: orderInput.whatsappSent ?? false,
       whatsappGroup: orderInput.whatsappGroup,
       fullMessage: orderInput.fullMessage,
@@ -308,6 +355,42 @@ class DailyOSService {
       return fallback;
     } catch {
       return fallback;
+    }
+  }
+
+  /**
+   * Atualiza o texto completo salvo em uma O.S. registrada hoje (útil quando a
+   * mensagem final depende do número sequencial gerado no registro).
+   */
+  async updateOrderFullMessage(orderId: string, fullMessage: string): Promise<void> {
+    if (!orderId || !fullMessage) return;
+    const todayStr = getBrazilDateStr();
+    const currentData = await this.getTodayData();
+    const exists = currentData.orders.some((o) => o.id === orderId);
+    if (!exists) return;
+
+    const updatedOrders = currentData.orders.map((o) =>
+      o.id === orderId ? { ...o, fullMessage } : o
+    );
+    const updatedData: DailyOSTrackingData = {
+      ...currentData,
+      orders: updatedOrders,
+      lastUpdated: new Date().toISOString(),
+    };
+    this.saveLocalData(todayStr, updatedData);
+
+    try {
+      const docRef = doc(db, COLLECTION_NAME, todayStr);
+      await setDoc(
+        docRef,
+        {
+          orders: updatedOrders,
+          lastUpdated: updatedData.lastUpdated,
+        },
+        { merge: true }
+      );
+    } catch (err) {
+      console.error('[DailyOSService] Erro ao atualizar mensagem da O.S.:', err);
     }
   }
 }

@@ -23,6 +23,8 @@ import {
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import PageTransition from '@/components/PageTransition';
+import { useAuth } from '@/contexts/AuthContext';
+import { resolveOsOperatorName } from '@/services/dailyOSService';
 
 interface TechnicalCall {
   id: string;
@@ -33,6 +35,7 @@ interface TechnicalCall {
   status: 'pending' | 'in-progress' | 'resolved' | 'cancelled';
   priority: 'low' | 'medium' | 'high' | 'urgent';
   createdAt: Date;
+  openedBy?: string;
   assignedTechnician?: string;
   coordinates?: {
     lat: number;
@@ -89,6 +92,14 @@ export default function TechnicalSupport() {
     priority: 'medium' as 'low' | 'medium' | 'high' | 'urgent'
   });
   const { toast } = useToast();
+  const { user, userData, panelProfile } = useAuth();
+  const operatorName = resolveOsOperatorName({
+    panelName: panelProfile?.name,
+    userDataDisplayName: userData?.displayName,
+    userDataName: userData?.name,
+    userDisplayName: user?.displayName,
+    userEmail: user?.email,
+  });
 
   // ID do grupo de técnicos no WhatsApp (formato: groupid@g.us ou link de convite)
   const techniciansGroupId = 'CHAT_GROUP_ID_HERE'; // Substitua pelo ID real do grupo
@@ -126,7 +137,7 @@ ${mapsUrl}
                    call.priority === 'medium' ? 'Média' : 'Baixa'}
 
 📋 *ID do Chamado:* ${call.id}
-
+${call.openedBy ? `\n🧑‍💻 *Aberto por:* ${call.openedBy}` : ''}
 ⏰ *Horário:* ${call.createdAt.toLocaleDateString('pt-BR')} às ${call.createdAt.toLocaleTimeString('pt-BR')}`;
 
     // Para grupo, use o link de convite do grupo ou o chat://group_id
@@ -154,6 +165,7 @@ ${mapsUrl}
       ...newCall,
       status: 'pending',
       createdAt: new Date(),
+      openedBy: operatorName,
     };
 
     setCalls([call, ...calls]);
@@ -318,7 +330,12 @@ ${mapsUrl}
 
                   <div className="space-y-2">
                     <Label htmlFor="priority">Prioridade</Label>
-                    <Select value={newCall.priority} onValueChange={(value: any) => setNewCall({...newCall, priority: value})}>
+                    <Select
+                      value={newCall.priority}
+                      onValueChange={(value: TechnicalCall['priority']) =>
+                        setNewCall({ ...newCall, priority: value })
+                      }
+                    >
                       <SelectTrigger>
                         <SelectValue />
                       </SelectTrigger>
@@ -418,10 +435,15 @@ ${mapsUrl}
                     </div>
                   </div>
                   
-                  <div className="flex items-center justify-between mt-4">
-                    <div>
+                  <div className="flex items-center justify-between mt-4 gap-3 flex-wrap">
+                    <div className="space-y-0.5">
+                      {call.openedBy && (
+                        <p className="text-xs font-semibold text-foreground">
+                          Aberto por: {call.openedBy}
+                        </p>
+                      )}
                       <p className="text-sm text-muted-foreground">
-                        Criado em: {call.createdAt.toLocaleDateString('pt-BR')} às {call.createdAt.toLocaleTimeString('pt-BR')}
+                        Criado em: {call.createdAt.toLocaleDateString('pt-BR')} às {call.createdAt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
                       </p>
                     </div>
                     

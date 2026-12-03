@@ -461,9 +461,12 @@ export interface DailyOSOrder {
   observation?: string;            // Observação técnica
   wifiSsid?: string;               // Nome da rede Wi-Fi (SSID)
   wifiPassword?: string;           // Senha da rede Wi-Fi
+  vlan?: string;                   // VLAN do cliente / ONT
   createdAt: string;               // ISO Timestamp da abertura
   timeStr: string;                 // Hora formatada (ex: "14:32")
   dateStr: string;                 // Data YYYY-MM-DD
+  openedBy?: string;               // Nome do operador/usuário que abriu a O.S.
+  openedByEmail?: string;          // E-mail do operador que abriu a O.S.
   whatsappSent?: boolean;          // Se foi enviado para grupo de WhatsApp
   whatsappGroup?: string;          // Nome do grupo destinatário
   fullMessage?: string;            // Mensagem completa gerada para envio
@@ -568,6 +571,7 @@ export interface ISPFYLivePointStatus {
   ipv6Wan?: string;
   ultimoLogin?: string;
   planoNome?: string;
+  vlan?: string;
   uploadMesKbytes?: number;
   downloadMesKbytes?: number;
 }

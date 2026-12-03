@@ -23,10 +23,14 @@ export interface UseDailyOSReturn {
     observation?: string;
     wifiSsid?: string;
     wifiPassword?: string;
+    vlan?: string;
+    openedBy?: string;
+    openedByEmail?: string;
     whatsappSent?: boolean;
     whatsappGroup?: string;
     fullMessage?: string;
   }) => Promise<{ dailyNumber: number; formattedDailyNumber: string; order: DailyOSOrder }>;
+  updateOrderMessage: (orderId: string, fullMessage: string) => Promise<void>;
   refresh: () => Promise<void>;
 }
 
@@ -75,6 +79,14 @@ export const useDailyOS = (): UseDailyOSReturn => {
     []
   );
 
+  const updateOrderMessage = useCallback(async (orderId: string, fullMessage: string) => {
+    await dailyOSService.updateOrderFullMessage(orderId, fullMessage);
+    setData((prev) => ({
+      ...prev,
+      orders: prev.orders.map((o) => (o.id === orderId ? { ...o, fullMessage } : o)),
+    }));
+  }, []);
+
   const nextDailyNumber = (data.count || 0) + 1;
   const formattedNextDailyNumber = formatDailyNumber(nextDailyNumber);
 
@@ -87,6 +99,7 @@ export const useDailyOS = (): UseDailyOSReturn => {
     orders: data.orders || [],
     loading,
     registerOS,
+    updateOrderMessage,
     refresh,
   };
 };

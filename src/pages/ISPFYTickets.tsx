@@ -41,6 +41,9 @@ import type { WhapiGroup } from '@/types/whapi';
 import TicketCard from '@/components/ispfy/TicketCard';
 import { useDailyOS } from '@/hooks/useDailyOS';
 import { DailyOSModal } from '@/components/ispfy/DailyOSModal';
+import { extractOpenedByFromText } from '@/services/dailyOSService';
+import { format } from 'date-fns';
+import { ptBR } from 'date-fns/locale';
 
 const ISPFYTickets: React.FC = () => {
   const [loading, setLoading] = useState(false);
@@ -145,7 +148,32 @@ const ISPFYTickets: React.FC = () => {
     }).catch(console.error);
   }, []);
 
+  const getTicketOpenedBy = (t: ISPFYTicketData): string | null => {
+    return (
+      (typeof t.operador === 'string' && t.operador.trim()) ||
+      (typeof t.atendente === 'string' && t.atendente.trim()) ||
+      (typeof t.criado_por === 'string' && t.criado_por.trim()) ||
+      (typeof t.usuario === 'string' && t.usuario.trim()) ||
+      extractOpenedByFromText(t.descricao || t.mensagem)
+    );
+  };
+
+  const formatTicketOpenedAt = (raw?: string): string => {
+    if (!raw) return 'Não informado';
+    try {
+      const normalized = /^\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}/.test(raw)
+        ? raw.replace(' ', 'T')
+        : raw;
+      const parsed = new Date(normalized);
+      if (Number.isNaN(parsed.getTime())) return raw;
+      return format(parsed, "dd/MM/yyyy 'às' HH:mm", { locale: ptBR });
+    } catch {
+      return raw;
+    }
+  };
+
   const formatTicketText = (t: ISPFYTicketData) => {
+    const abertoPor = getTicketOpenedBy(t);
     return (
       `🛠 *O.S. #${t.id || ''} – Ordem de Serviço*\n` +
       (t.id_cliente ? `Cliente ID: #${t.id_cliente}\n` : '') +
@@ -153,7 +181,8 @@ const ISPFYTickets: React.FC = () => {
       (t.prioridade ? `⚡ *Prioridade:* ${t.prioridade}\n` : '') +
       (t.status ? `📊 *Status:* ${t.status}\n` : '') +
       (t.tecnico ? `👷 *Técnico:* ${t.tecnico}\n` : '') +
-      (t.data_abertura ? `📅 *Abertura:* ${t.data_abertura}\n` : '') +
+      (abertoPor ? `🧑‍💻 *Aberta por:* ${abertoPor}\n` : '') +
+      (t.data_abertura ? `📅 *Abertura:* ${formatTicketOpenedAt(t.data_abertura)}\n` : '') +
       (t.descricao || t.mensagem ? `📝 *Descrição:* ${t.descricao || t.mensagem}\n` : '')
     );
   };
@@ -586,6 +615,21 @@ const ISPFYTickets: React.FC = () => {
                       <p className="text-foreground mt-1 font-medium">
                         {selectedTicket.prioridade || 'Não informado'}
                       </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-secondary/40 border border-border/70">
+                      <div>
+                        <Label className="text-xs font-medium text-muted-foreground">Aberta por</Label>
+                        <p className="text-foreground mt-0.5 text-sm font-semibold">
+                          {getTicketOpenedBy(selectedTicket) || 'Não identificado'}
+                        </p>
+                      </div>
+                      <div>
+                        <Label className="text-xs font-medium text-muted-foreground">Data / Horário</Label>
+                        <p className="text-foreground mt-0.5 text-sm font-mono font-semibold">
+                          {formatTicketOpenedAt(selectedTicket.data_abertura)}
+                        </p>
+                      </div>
                     </div>
 
                     {selectedTicket.tecnico && (

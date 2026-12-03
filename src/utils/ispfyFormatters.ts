@@ -244,3 +244,41 @@ export async function buscarClientesISPFYHibrido(
   return porNome.length > 0 ? porNome : [];
 }
 
+/**
+ * Extrai identificadores de VLAN (ou padrão nasportid tipo "vlan-123" / "vlan123")
+ * a partir de objetos de login, ponto ao vivo ou contrato retornados pelo ISPFY.
+ */
+export function extrairVlansISPFY(sources: {
+  logins?: Array<Record<string, unknown>> | null;
+  livePoints?: Array<{ vlan?: string }> | null;
+  contracts?: Array<Record<string, unknown>> | null;
+}): string[] {
+  const found = new Set<string>();
+  const addClean = (raw: unknown) => {
+    const str = String(raw ?? '').trim();
+    if (!str || str === '0' || str === '-' || str.toLowerCase() === 'null') return;
+    found.add(str);
+  };
+
+  for (const pt of sources.livePoints || []) {
+    if (pt?.vlan) addClean(pt.vlan);
+  }
+
+  const directKeys = ['vlan', 'vlan_id', 'id_vlan', 'svlan', 'cvlan', 'vlan_tag', 'vlanid'];
+  for (const rec of [...(sources.logins || []), ...(sources.contracts || [])]) {
+    if (!rec || typeof rec !== 'object') continue;
+    for (const key of directKeys) {
+      if (rec[key] !== undefined && rec[key] !== null) {
+        addClean(rec[key]);
+      }
+    }
+    const nasPort = String(rec.nas_port_id ?? rec.nasportid ?? rec.interface ?? '').trim();
+    if (nasPort) {
+      const m = nasPort.match(/vlan[-_/\s:]?(\d{1,4})/i);
+      if (m?.[1]) addClean(m[1]);
+    }
+  }
+
+  return Array.from(found);
+}
+

@@ -36,6 +36,25 @@ export interface SmartOltOnu {
   signal_1490?: string;
   rx_power_numeric?: number | null;
   olt_rx_power_numeric?: number | null;
+  vlan?: string;
+  vlans?: string[];
+  service_ports?: SmartOltServicePort[];
+}
+
+export interface SmartOltServicePort {
+  service_port?: string;
+  vlan?: string;
+  cvlan?: string;
+  svlan?: string;
+  tag_transform_mode?: string;
+  download_speed?: string;
+  upload_speed?: string;
+}
+
+export interface SmartOltOnuVlanResult {
+  vlan: string;
+  vlans: string[];
+  service_ports: SmartOltServicePort[];
 }
 
 export interface SmartOltSignal {
@@ -116,6 +135,9 @@ export interface SmartOltOnuDiagnostics {
     administrative_status: string;
     authorization_date: string;
     catv: string;
+    vlan?: string;
+    vlans?: string[];
+    service_ports?: SmartOltServicePort[];
   } | null;
   speed_profiles: {
     download: string;

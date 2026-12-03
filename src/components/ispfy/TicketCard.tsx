@@ -3,6 +3,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Calendar, User, AlertCircle } from 'lucide-react';
 import { ISPFYTicketData } from '@/types/ispfy';
+import { extractOpenedByFromText } from '@/services/dailyOSService';
 import { format, formatDistanceToNow } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 
@@ -50,7 +51,12 @@ export const TicketCard: React.FC<TicketCardProps> = ({ ticket, onClick }) => {
   const formatarData = (data?: string) => {
     if (!data) return 'Não informado';
     try {
-      return format(new Date(data), 'dd/MM/yyyy HH:mm', { locale: ptBR });
+      const normalized = /^\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}/.test(data)
+        ? data.replace(' ', 'T')
+        : data;
+      const parsed = new Date(normalized);
+      if (Number.isNaN(parsed.getTime())) return data;
+      return format(parsed, "dd/MM/yyyy 'às' HH:mm", { locale: ptBR });
     } catch {
       return data;
     }
@@ -60,9 +66,14 @@ export const TicketCard: React.FC<TicketCardProps> = ({ ticket, onClick }) => {
   const getTempoAbertura = (data?: string) => {
     if (!data) return null;
     try {
-      return formatDistanceToNow(new Date(data), { 
-        addSuffix: true, 
-        locale: ptBR 
+      const normalized = /^\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}/.test(data)
+        ? data.replace(' ', 'T')
+        : data;
+      const parsed = new Date(normalized);
+      if (Number.isNaN(parsed.getTime())) return null;
+      return formatDistanceToNow(parsed, {
+        addSuffix: true,
+        locale: ptBR,
       });
     } catch {
       return null;
@@ -70,6 +81,12 @@ export const TicketCard: React.FC<TicketCardProps> = ({ ticket, onClick }) => {
   };
 
   const tempoAbertura = getTempoAbertura(ticket.data_abertura);
+  const abertoPor =
+    (typeof ticket.operador === 'string' && ticket.operador.trim()) ||
+    (typeof ticket.atendente === 'string' && ticket.atendente.trim()) ||
+    (typeof ticket.criado_por === 'string' && ticket.criado_por.trim()) ||
+    (typeof ticket.usuario === 'string' && ticket.usuario.trim()) ||
+    extractOpenedByFromText(ticket.descricao || ticket.mensagem);
 
   return (
     <Card 
@@ -124,6 +141,18 @@ export const TicketCard: React.FC<TicketCardProps> = ({ ticket, onClick }) => {
               )}
             </div>
           </div>
+
+          {abertoPor && (
+            <div className="flex items-center gap-2">
+              <User className="w-4 h-4 text-emerald-500" />
+              <div>
+                <p className="text-xs text-muted-foreground font-medium">Aberto por</p>
+                <p className="font-semibold text-foreground text-xs sm:text-sm">
+                  {abertoPor}
+                </p>
+              </div>
+            </div>
+          )}
 
           {ticket.tecnico && (
             <div className="flex items-center gap-2">

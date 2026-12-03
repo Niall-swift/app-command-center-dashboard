@@ -27,10 +27,21 @@ import { doc, setDoc } from 'firebase/firestore';
 import { db } from '@/config/firebase';
 import { smartOltService } from '@/services/smartolt/smartOltService';
 import { getOntStatusMeta } from '@/utils/smartOltUi';
+import { StatusHelpTooltip } from '@/components/ui/status-help-tooltip';
+import {
+  getMatchReasonExplanation,
+  getOntHistoryMetricExplanation,
+  getOntStatusExplanation,
+  getOntUptime7dExplanation,
+  getOpticalSignalExplanation,
+  getTx1310Explanation,
+  getVlanExplanation,
+} from '@/utils/connectionStatusMeta';
 import type {
   SmartOltMatchReason,
   SmartOltOnu,
   SmartOltOnuDiagnostics,
+  SmartOltOnuVlanResult,
 } from '@/types/smartOlt';
 import { toast } from 'sonner';
 
@@ -184,6 +195,9 @@ export const ClientOntStatusCard = React.memo(function ClientOntStatusCard({
   const [matchReason, setMatchReason] = useState<SmartOltMatchReason>('none');
   const [candidates, setCandidates] = useState<SmartOltOnu[]>([]);
   const [diagnostics, setDiagnostics] = useState<SmartOltOnuDiagnostics | null>(null);
+  const [vlanInfo, setVlanInfo] = useState<SmartOltOnuVlanResult | null>(null);
+  const [loadingVlan, setLoadingVlan] = useState(false);
+  const [copiedVlan, setCopiedVlan] = useState(false);
   const [loadingDiag, setLoadingDiag] = useState(false);
   const [graphUrl, setGraphUrl] = useState<string | null>(null);
   const [loadingGraph, setLoadingGraph] = useState(false);
@@ -219,6 +233,8 @@ export const ClientOntStatusCard = React.memo(function ClientOntStatusCard({
     setMatchReason('none');
     setCandidates([]);
     setDiagnostics(null);
+    setVlanInfo(null);
+    setLoadingVlan(false);
     setConfirmReboot(false);
     setShowManualSearch(false);
     setManualQuery('');
@@ -257,6 +273,31 @@ export const ClientOntStatusCard = React.memo(function ClientOntStatusCard({
         setMatchReason(res.matchReason);
         setCandidates(res.candidates);
         onOntResolved?.(res.onu);
+
+        if (res.onu) {
+          const extId = res.onu.unique_external_id || res.onu.id;
+          setLoadingVlan(true);
+          smartOltService
+            .getOnuVlan(extId)
+            .then((vlanRes) => {
+              if (cancelled || !vlanRes) return;
+              setVlanInfo(vlanRes);
+              if (vlanRes.vlan || vlanRes.vlans.length > 0) {
+                const enriched: SmartOltOnu = {
+                  ...res.onu!,
+                  vlan: vlanRes.vlan || res.onu!.vlan,
+                  vlans: vlanRes.vlans.length > 0 ? vlanRes.vlans : res.onu!.vlans,
+                  service_ports: vlanRes.service_ports,
+                };
+                setOnu(enriched);
+                onOntResolved?.(enriched);
+              }
+            })
+            .catch(() => undefined)
+            .finally(() => {
+              if (!cancelled) setLoadingVlan(false);
+            });
+        }
       } catch {
         if (!cancelled) {
           setOnu(null);
@@ -286,6 +327,13 @@ export const ClientOntStatusCard = React.memo(function ClientOntStatusCard({
       if (diag) {
         setDiagnostics(diag);
         setOnu(diag.onu);
+        if (diag.details?.vlan || (diag.details?.vlans && diag.details.vlans.length > 0)) {
+          setVlanInfo({
+            vlan: diag.details.vlan || diag.details.vlans?.[0] || '',
+            vlans: diag.details.vlans || (diag.details.vlan ? [diag.details.vlan] : []),
+            service_ports: diag.details.service_ports || [],
+          });
+        }
         onOntResolved?.(diag.onu);
         toast.success('Leitura ao vivo da OLT atualizada!');
       } else {
@@ -518,12 +566,19 @@ export const ClientOntStatusCard = React.memo(function ClientOntStatusCard({
             {/* Banner de Status da ONT */}
             <div className={`p-2.5 rounded-xl border ${meta.borderClass} ${meta.bgClass} space-y-1.5`}>
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${meta.dotClass}`} />
-                  <span className="text-xs font-extrabold text-foreground truncate">
-                    {meta.label}
-                  </span>
-                </div>
+                <StatusHelpTooltip
+                  info={getOntStatusExplanation(onu.status)}
+                  side="left"
+                  showHelpIcon
+                  className="min-w-0"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${meta.dotClass}`} />
+                    <span className="text-xs font-extrabold text-foreground truncate border-b border-dotted border-foreground/30">
+                      {meta.label}
+                    </span>
+                  </div>
+                </StatusHelpTooltip>
                 {onu.status === 'power_fail' ? (
                   <PowerOff className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                 ) : onu.status === 'los' ? (
@@ -551,14 +606,20 @@ export const ClientOntStatusCard = React.memo(function ClientOntStatusCard({
                     Sinal Óptico
                   </span>
                 </div>
-                <div className="flex items-baseline gap-1.5">
-                  <span className={`text-sm font-black font-mono ${sigStyle.text}`}>
-                    {rxVal !== null ? `${rxVal.toFixed(2)} dBm` : '--'}
-                  </span>
-                  <span className={`text-[9px] font-bold ${sigStyle.text}`}>
-                    ({sigStyle.label})
-                  </span>
-                </div>
+                <StatusHelpTooltip
+                  info={getOpticalSignalExplanation(rxVal)}
+                  side="left"
+                  showHelpIcon
+                >
+                  <div className="flex items-baseline gap-1.5 border-b border-dotted border-muted-foreground/40">
+                    <span className={`text-sm font-black font-mono ${sigStyle.text}`}>
+                      {rxVal !== null ? `${rxVal.toFixed(2)} dBm` : '--'}
+                    </span>
+                    <span className={`text-[9px] font-bold ${sigStyle.text}`}>
+                      ({sigStyle.label})
+                    </span>
+                  </div>
+                </StatusHelpTooltip>
               </div>
 
               {rxVal !== null && (
@@ -595,9 +656,16 @@ export const ClientOntStatusCard = React.memo(function ClientOntStatusCard({
                       <Copy className="w-2.5 h-2.5 text-muted-foreground shrink-0" />
                     )}
                   </button>
-                  <span className="font-mono text-[9px] text-muted-foreground truncate block">
-                    1310: {onu.signal_1310 || '-'}
-                  </span>
+                  <StatusHelpTooltip
+                    info={getTx1310Explanation(onu.signal_1310)}
+                    side="left"
+                    showHelpIcon
+                    className="max-w-full"
+                  >
+                    <span className="font-mono text-[9px] text-muted-foreground truncate block border-b border-dotted border-muted-foreground/40">
+                      1310: {onu.signal_1310 || '-'}
+                    </span>
+                  </StatusHelpTooltip>
                 </div>
               </div>
 
@@ -610,14 +678,76 @@ export const ClientOntStatusCard = React.memo(function ClientOntStatusCard({
                   const badge = getMatchReasonLabel(matchReason);
                   if (!badge) return null;
                   return (
-                    <span
-                      className={`text-[9px] font-bold px-1.5 py-0.5 rounded border shrink-0 ${badge.className}`}
+                    <StatusHelpTooltip
+                      info={getMatchReasonExplanation(matchReason)}
+                      side="left"
+                      showHelpIcon
                     >
-                      {badge.label}
-                    </span>
+                      <span
+                        className={`text-[9px] font-bold px-1.5 py-0.5 rounded border shrink-0 ${badge.className}`}
+                      >
+                        {badge.label}
+                      </span>
+                    </StatusHelpTooltip>
                   );
                 })()}
               </div>
+
+              {(() => {
+                const effectiveVlans = Array.from(
+                  new Set(
+                    [
+                      ...(vlanInfo?.vlans || []),
+                      ...(diagnostics?.details?.vlans || []),
+                      ...(onu.vlans || []),
+                      vlanInfo?.vlan,
+                      diagnostics?.details?.vlan,
+                      onu.vlan,
+                    ]
+                      .map((v) => String(v || '').trim())
+                      .filter(Boolean)
+                  )
+                );
+                const vlanLabel = effectiveVlans.join(' • ');
+                if (!loadingVlan && effectiveVlans.length === 0) return null;
+
+                return (
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/50 text-[10px]">
+                    <span className="text-muted-foreground font-semibold">VLAN OLT:</span>
+                    {loadingVlan && effectiveVlans.length === 0 ? (
+                      <span className="inline-flex items-center gap-1 text-muted-foreground">
+                        <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                        Consultando...
+                      </span>
+                    ) : (
+                      <StatusHelpTooltip
+                        info={getVlanExplanation(vlanLabel)}
+                        side="left"
+                        showHelpIcon
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(effectiveVlans[0]).catch(() => undefined);
+                            setCopiedVlan(true);
+                            toast.success(`VLAN ${effectiveVlans[0]} copiada!`);
+                            window.setTimeout(() => setCopiedVlan(false), 1500);
+                          }}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-500/12 border border-sky-500/30 text-sky-700 dark:text-sky-300 font-mono font-bold hover:bg-sky-500/20 transition-colors"
+                          title="Clique para copiar a VLAN"
+                        >
+                          <span>{vlanLabel}</span>
+                          {copiedVlan ? (
+                            <Check className="w-2.5 h-2.5 text-emerald-500 shrink-0" />
+                          ) : (
+                            <Copy className="w-2.5 h-2.5 opacity-70 shrink-0" />
+                          )}
+                        </button>
+                      </StatusHelpTooltip>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Alternar se mais de 1 ONT bateu com o cliente */}
@@ -655,32 +785,56 @@ export const ClientOntStatusCard = React.memo(function ClientOntStatusCard({
                     Histórico 7 dias &amp; Detalhes
                   </span>
                   {diagnostics.history_7d && (
-                    <Badge variant="outline" className="text-[9px] h-4 px-1.5 font-mono">
-                      {diagnostics.history_7d.online_percent.toFixed(1)}% ON
-                    </Badge>
+                    <StatusHelpTooltip
+                      info={getOntUptime7dExplanation(diagnostics.history_7d.online_percent)}
+                      side="left"
+                      showHelpIcon
+                    >
+                      <Badge variant="outline" className="text-[9px] h-4 px-1.5 font-mono">
+                        {diagnostics.history_7d.online_percent.toFixed(1)}% ON
+                      </Badge>
+                    </StatusHelpTooltip>
                   )}
                 </div>
 
                 {diagnostics.history_7d && (
                   <div className="grid grid-cols-3 gap-1 text-center">
-                    <div className="bg-background/80 rounded p-1 border border-border/50">
-                      <span className="block text-[9px] text-muted-foreground">Quedas</span>
-                      <strong className="text-xs font-mono">
-                        {diagnostics.history_7d.interruptions}
-                      </strong>
-                    </div>
-                    <div className="bg-background/80 rounded p-1 border border-border/50">
-                      <span className="block text-[9px] text-rose-500">LOS</span>
-                      <strong className="text-xs font-mono">
-                        {formatDurationShort(diagnostics.history_7d.seconds.los)}
-                      </strong>
-                    </div>
-                    <div className="bg-background/80 rounded p-1 border border-border/50">
-                      <span className="block text-[9px] text-amber-500">Energia</span>
-                      <strong className="text-xs font-mono">
-                        {formatDurationShort(diagnostics.history_7d.seconds.power_fail)}
-                      </strong>
-                    </div>
+                    <StatusHelpTooltip
+                      info={getOntHistoryMetricExplanation('quedas')}
+                      side="left"
+                      className="w-full justify-center"
+                    >
+                      <div className="w-full bg-background/80 rounded p-1 border border-border/50 hover:border-primary/40 transition-colors">
+                        <span className="block text-[9px] text-muted-foreground">Quedas</span>
+                        <strong className="text-xs font-mono">
+                          {diagnostics.history_7d.interruptions}
+                        </strong>
+                      </div>
+                    </StatusHelpTooltip>
+                    <StatusHelpTooltip
+                      info={getOntHistoryMetricExplanation('los')}
+                      side="left"
+                      className="w-full justify-center"
+                    >
+                      <div className="w-full bg-background/80 rounded p-1 border border-border/50 hover:border-rose-500/40 transition-colors">
+                        <span className="block text-[9px] text-rose-500">LOS</span>
+                        <strong className="text-xs font-mono">
+                          {formatDurationShort(diagnostics.history_7d.seconds.los)}
+                        </strong>
+                      </div>
+                    </StatusHelpTooltip>
+                    <StatusHelpTooltip
+                      info={getOntHistoryMetricExplanation('energia')}
+                      side="left"
+                      className="w-full justify-center"
+                    >
+                      <div className="w-full bg-background/80 rounded p-1 border border-border/50 hover:border-amber-500/40 transition-colors">
+                        <span className="block text-[9px] text-amber-500">Energia</span>
+                        <strong className="text-xs font-mono">
+                          {formatDurationShort(diagnostics.history_7d.seconds.power_fail)}
+                        </strong>
+                      </div>
+                    </StatusHelpTooltip>
                   </div>
                 )}
 

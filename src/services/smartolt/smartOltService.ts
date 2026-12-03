@@ -7,6 +7,7 @@ import type {
   SmartOltOlt,
   SmartOltOnu,
   SmartOltOnuDiagnostics,
+  SmartOltOnuVlanResult,
   SmartOltOpticalRadarResponse,
   SmartOltSignal,
   SmartOltUnconfiguredOnu,
@@ -14,6 +15,12 @@ import type {
 
 const CLOUD_SMARTOLT_PROXY =
   'https://us-central1-avl-telecom.cloudfunctions.net/smartOltProxy';
+
+const ONU_VLAN_CACHE_TTL_MS = 5 * 60 * 1000;
+const onuVlanCache = new Map<
+  string,
+  { data: SmartOltOnuVlanResult; expiresAt: number }
+>();
 
 class SmartOltService {
   private client: AxiosInstance;
@@ -220,15 +227,87 @@ class SmartOltService {
       });
 
       if (!response.data.status || !response.data.onu) return null;
+      const diagDetails = response.data.details || null;
+      if (diagDetails && (diagDetails.vlan || (diagDetails.vlans && diagDetails.vlans.length > 0))) {
+        const primary = diagDetails.vlan || diagDetails.vlans?.[0] || '';
+        const list = diagDetails.vlans && diagDetails.vlans.length > 0
+          ? diagDetails.vlans
+          : primary
+            ? [primary]
+            : [];
+        onuVlanCache.set(onuExternalId, {
+          data: {
+            vlan: primary,
+            vlans: list,
+            service_ports: diagDetails.service_ports || [],
+          },
+          expiresAt: Date.now() + ONU_VLAN_CACHE_TTL_MS,
+        });
+      }
       return {
         onu: response.data.onu,
-        details: response.data.details || null,
+        details: diagDetails,
         speed_profiles: response.data.speed_profiles || null,
         history_7d: response.data.history_7d || null,
       };
     } catch (error) {
       console.error('Erro ao obter diagnóstico da ONT:', error);
       return null;
+    }
+  }
+
+  /**
+   * Busca VLANs / Service Ports configurados na ONT (SmartOLT get_onu_details, com cache 5 min)
+   */
+  async getOnuVlan(onuExternalId: string, fresh = false): Promise<SmartOltOnuVlanResult | null> {
+    const cleanId = String(onuExternalId || '').trim();
+    if (!cleanId) return null;
+
+    if (!fresh) {
+      const cached = onuVlanCache.get(cleanId);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.data;
+      }
+    }
+
+    try {
+      const response = await this.client.get<{
+        status?: boolean;
+        vlan?: string;
+        vlans?: string[];
+        service_ports?: SmartOltOnuVlanResult['service_ports'];
+      }>(`/onu-vlan/${encodeURIComponent(cleanId)}`, {
+        params: fresh ? { fresh: '1' } : undefined,
+      });
+
+      const vlans = Array.isArray(response.data?.vlans)
+        ? response.data.vlans.map((v) => String(v || '').trim()).filter(Boolean)
+        : [];
+      const primary = String(response.data?.vlan || vlans[0] || '').trim();
+      const result: SmartOltOnuVlanResult = {
+        vlan: primary,
+        vlans: vlans.length > 0 ? vlans : primary ? [primary] : [],
+        service_ports: Array.isArray(response.data?.service_ports)
+          ? response.data.service_ports
+          : [],
+      };
+      onuVlanCache.set(cleanId, {
+        data: result,
+        expiresAt: Date.now() + ONU_VLAN_CACHE_TTL_MS,
+      });
+      return result;
+    } catch {
+      // Fallback caso o proxy remoto ainda esteja na versão anterior sem /onu-vlan
+      const diag = await this.getOnuDiagnostics(cleanId, fresh).catch(() => null);
+      if (!diag?.details) return null;
+      const vlans = Array.isArray(diag.details.vlans) ? diag.details.vlans.filter(Boolean) : [];
+      const primary = String(diag.details.vlan || vlans[0] || '').trim();
+      if (!primary && vlans.length === 0) return null;
+      return {
+        vlan: primary,
+        vlans: vlans.length > 0 ? vlans : [primary],
+        service_ports: diag.details.service_ports || [],
+      };
     }
   }
 

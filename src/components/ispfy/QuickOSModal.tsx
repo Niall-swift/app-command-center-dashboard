@@ -21,16 +21,24 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { IconeWhatsApp } from '@/components/icons/IconeWhatsApp';
 import { ispfyService } from '@/services/ispfy/ispfyService';
+import { smartOltService } from '@/services/smartolt/smartOltService';
 import type { ISPFYClienteData } from '@/types/ispfy';
 import { whapiService, DEFAULT_AVL_WHATSAPP_GROUPS } from '@/services/whapi/whapiService';
 import type { WhapiGroup } from '@/types/whapi';
 import { toast } from 'sonner';
 import { useDailyOS } from '@/hooks/useDailyOS';
 import { usePinnedOsGroup } from '@/hooks/usePinnedOsGroup';
+import { useAuth } from '@/contexts/AuthContext';
+import {
+  getBrazilDateTimeFormatted,
+  getBrazilTimeFormatted,
+  resolveOsOperatorName,
+} from '@/services/dailyOSService';
 import { abrirConversaWhatsApp } from '@/lib/utils';
 import {
   ROTULOS_PRIORIDADE_OS,
   buscarClientesISPFYHibrido,
+  extrairVlansISPFY,
   isRegistroAtivo,
   obterNomeClienteISPFY,
   obterTelefoneClienteISPFY,
@@ -53,6 +61,7 @@ import {
   Copy,
   Wifi,
   Pin,
+  Clock,
 } from 'lucide-react';
 
 interface QuickOSModalProps {
@@ -114,13 +123,38 @@ export const QuickOSModal: React.FC<QuickOSModalProps> = ({
   const [prioridade, setPrioridade] = useState('N');
   const [mensagem, setMensagem] = useState('');
   const [planoCliente, setPlanoCliente] = useState('');
+  const [vlanCliente, setVlanCliente] = useState('');
+  const [carregandoVlan, setCarregandoVlan] = useState(false);
   const [nomeRedeWifi, setNomeRedeWifi] = useState('');
   const [senhaWifi, setSenhaWifi] = useState('');
   const [criandoOS, setCriandoOS] = useState(false);
 
   // ── Etapa 3: sucesso & Envio WhatsApp ──────────────────────────────────────
+  const { user, userData, panelProfile } = useAuth();
+  const nomeOperador = useMemo(
+    () =>
+      resolveOsOperatorName({
+        panelName: panelProfile?.name,
+        userDataDisplayName: userData?.displayName,
+        userDataName: userData?.name,
+        userDisplayName: user?.displayName,
+        userEmail: user?.email,
+      }),
+    [panelProfile?.name, userData?.displayName, userData?.name, user?.displayName, user?.email]
+  );
+  const [horarioAtualLive, setHorarioAtualLive] = useState<string>(() => getBrazilTimeFormatted());
+  const [dataHoraAberturaCriada, setDataHoraAberturaCriada] = useState<string | null>(null);
   const [chamadoCriadoId, setChamadoCriadoId] = useState('');
   const [numeroDiarioCriado, setNumeroDiarioCriado] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!aberto) return;
+    setHorarioAtualLive(getBrazilTimeFormatted());
+    const id = setInterval(() => {
+      setHorarioAtualLive(getBrazilTimeFormatted());
+    }, 30_000);
+    return () => clearInterval(id);
+  }, [aberto]);
 
   // ─── Contagem Diária de O.S. (Reinicia a cada dia às 00:00) ───────────────
   const {
@@ -208,10 +242,13 @@ export const QuickOSModal: React.FC<QuickOSModalProps> = ({
     setNomeAssunto('');
     setPrioridade('N');
     setMensagem('');
+    setVlanCliente('');
+    setCarregandoVlan(false);
     setNomeRedeWifi('');
     setSenhaWifi('');
     setChamadoCriadoId('');
     setNumeroDiarioCriado(null);
+    setDataHoraAberturaCriada(null);
     setGrupoEnviadoComSucesso(null);
     grupoAlteradoManualRef.current = false;
     if (pinnedGroupPhone) {
@@ -226,7 +263,53 @@ export const QuickOSModal: React.FC<QuickOSModalProps> = ({
         ispfyService
           .getClientPlanDetails(preselectedClient.id)
           .then((detalhes) => {
-            if (!cancelado) setPlanoCliente(detalhes.planName);
+            if (cancelado) return;
+            setPlanoCliente(detalhes.planName);
+            const ispfyVlans = extrairVlansISPFY({
+              logins: detalhes.logins as Array<Record<string, unknown>>,
+              contracts: detalhes.contratos as Array<Record<string, unknown>>,
+            });
+            if (ispfyVlans.length > 0) {
+              setVlanCliente(ispfyVlans.join(' • '));
+            }
+            const pppoeLogins = Array.from(
+              new Set(
+                detalhes.logins
+                  .map((l) => String(l.usuario || l.login || '').trim())
+                  .filter((v) => v.length >= 3)
+              )
+            );
+            const clientNameStr = obterNomeClienteISPFY(preselectedClient, '');
+            const fullNames =
+              clientNameStr && clientNameStr !== 'Sem nome' && clientNameStr.includes(' ')
+                ? [clientNameStr]
+                : [];
+            if (pppoeLogins.length > 0 || fullNames.length > 0) {
+              setCarregandoVlan(true);
+              smartOltService
+                .findClientOnu({ pppoeLogins, fullNames, live: false })
+                .then(async (ontMatch) => {
+                  if (cancelado || !ontMatch.onu) return;
+                  const vlanRes = await smartOltService
+                    .getOnuVlan(ontMatch.onu.unique_external_id || ontMatch.onu.id)
+                    .catch(() => null);
+                  if (cancelado) return;
+                  const merged = Array.from(
+                    new Set(
+                      [...(vlanRes?.vlans || []), vlanRes?.vlan || '', ...ispfyVlans]
+                        .map((v) => String(v || '').trim())
+                        .filter(Boolean)
+                    )
+                  );
+                  if (merged.length > 0) {
+                    setVlanCliente((atual) => (atual.trim() ? atual : merged.join(' • ')));
+                  }
+                })
+                .catch(() => undefined)
+                .finally(() => {
+                  if (!cancelado) setCarregandoVlan(false);
+                });
+            }
           })
           .catch(console.error);
 
@@ -329,11 +412,56 @@ export const QuickOSModal: React.FC<QuickOSModalProps> = ({
 
   const aoSelecionarCliente = (cliente: ISPFYClienteData) => {
     setClienteSelecionado(cliente);
+    setVlanCliente('');
     setEtapa(2);
     if (cliente.id) {
       ispfyService
         .getClientPlanDetails(cliente.id)
-        .then((detalhes) => setPlanoCliente(detalhes.planName))
+        .then((detalhes) => {
+          setPlanoCliente(detalhes.planName);
+          const ispfyVlans = extrairVlansISPFY({
+            logins: detalhes.logins as Array<Record<string, unknown>>,
+            contracts: detalhes.contratos as Array<Record<string, unknown>>,
+          });
+          if (ispfyVlans.length > 0) {
+            setVlanCliente(ispfyVlans.join(' • '));
+          }
+          const pppoeLogins = Array.from(
+            new Set(
+              detalhes.logins
+                .map((l) => String(l.usuario || l.login || '').trim())
+                .filter((v) => v.length >= 3)
+            )
+          );
+          const clientNameStr = obterNomeClienteISPFY(cliente, '');
+          const fullNames =
+            clientNameStr && clientNameStr !== 'Sem nome' && clientNameStr.includes(' ')
+              ? [clientNameStr]
+              : [];
+          if (pppoeLogins.length > 0 || fullNames.length > 0) {
+            setCarregandoVlan(true);
+            smartOltService
+              .findClientOnu({ pppoeLogins, fullNames, live: false })
+              .then(async (ontMatch) => {
+                if (!ontMatch.onu) return;
+                const vlanRes = await smartOltService
+                  .getOnuVlan(ontMatch.onu.unique_external_id || ontMatch.onu.id)
+                  .catch(() => null);
+                const merged = Array.from(
+                  new Set(
+                    [...(vlanRes?.vlans || []), vlanRes?.vlan || '', ...ispfyVlans]
+                      .map((v) => String(v || '').trim())
+                      .filter(Boolean)
+                  )
+                );
+                if (merged.length > 0) {
+                  setVlanCliente((atual) => (atual.trim() ? atual : merged.join(' • ')));
+                }
+              })
+              .catch(() => undefined)
+              .finally(() => setCarregandoVlan(false));
+          }
+        })
         .catch(console.error);
     }
   };
@@ -341,15 +469,25 @@ export const QuickOSModal: React.FC<QuickOSModalProps> = ({
   const montarMensagemChamado = (): string => {
     const redeLimpa = nomeRedeWifi.trim();
     const senhaLimpa = senhaWifi.trim();
-    if (!redeLimpa && !senhaLimpa) return mensagem;
-
-    const partesWifi: string[] = [];
-    if (redeLimpa) partesWifi.push(`Wi-Fi: ${redeLimpa}`);
-    if (senhaLimpa) partesWifi.push(`Senha: ${senhaLimpa}`);
-    return `${mensagem}\n${partesWifi.join(' | ')}`;
+    const vlanLimpa = vlanCliente.trim();
+    const carimboAbertura = `Aberta por: ${nomeOperador} em ${getBrazilDateTimeFormatted()}`;
+    const extras: string[] = [];
+    if (vlanLimpa) extras.push(`VLAN: ${vlanLimpa}`);
+    if (redeLimpa || senhaLimpa) {
+      const partesWifi: string[] = [];
+      if (redeLimpa) partesWifi.push(`Wi-Fi: ${redeLimpa}`);
+      if (senhaLimpa) partesWifi.push(`Senha: ${senhaLimpa}`);
+      extras.push(partesWifi.join(' | '));
+    }
+    extras.push(carimboAbertura);
+    return `${mensagem}\n${extras.join('\n')}`;
   };
 
-  const montarTextoGrupoOS = (idChamadoSobrescrito?: string, numeroDiarioSobrescrito?: string): string => {
+  const montarTextoGrupoOS = (
+    idChamadoSobrescrito?: string,
+    numeroDiarioSobrescrito?: string,
+    dataHoraSobrescrita?: string
+  ): string => {
     const idChamado = idChamadoSobrescrito || chamadoCriadoId || 'PENDENTE';
     const numeroDiario =
       numeroDiarioSobrescrito || numeroDiarioCriado || proximoNumeroDiarioFormatado;
@@ -357,18 +495,22 @@ export const QuickOSModal: React.FC<QuickOSModalProps> = ({
     const nomeCliente = obterNomeClienteISPFY(clienteSelecionado);
     const telefoneCliente = obterTelefoneClienteISPFY(clienteSelecionado, 'Não informado');
     const regiaoCliente = clienteSelecionado ? obterRegiaoCliente(clienteSelecionado) : '';
+    const dataHoraTexto =
+      dataHoraSobrescrita || dataHoraAberturaCriada || getBrazilDateTimeFormatted();
 
     return (
       `🛠 *O.S. #${numeroDiario} – Ordem de Serviço* (ISPFY #${idChamado})\n` +
       `👤 *Cliente:* ${nomeCliente}\n` +
       `📞 *Contato:* ${telefoneCliente}\n` +
       (planoCliente ? `📶 *Plano:* ${planoCliente}\n` : '') +
+      (vlanCliente.trim() ? `🔌 *VLAN:* ${vlanCliente.trim()}\n` : '') +
       (nomeRedeWifi.trim() ? `📶 *Rede Wi-Fi:* ${nomeRedeWifi.trim()}\n` : '') +
       (senhaWifi.trim() ? `🔒 *Senha Wi-Fi:* ${senhaWifi.trim()}\n` : '') +
       `📌 *Assunto:* ${nomeAssunto}\n` +
       `⚡ *Prioridade:* ${rotuloPrioridade}\n` +
       (regiaoCliente ? `📍 *Endereço/Região:* ${regiaoCliente}\n` : '') +
-      (mensagem ? `📝 *Descrição:* ${mensagem}\n` : '')
+      (mensagem ? `📝 *Descrição:* ${mensagem}\n` : '') +
+      `🧑‍💻 *Aberta por:* ${nomeOperador} (${dataHoraTexto})`
     );
   };
 
@@ -399,7 +541,14 @@ export const QuickOSModal: React.FC<QuickOSModalProps> = ({
       const grupoDestino = gruposValidos.find((grupo) => grupo.phone === grupoSelecionadoPhone);
       const nomeGrupo = grupoDestino?.name || 'Grupo selecionado';
 
-      const { formattedDailyNumber } = await registrarOS({
+      const dataHoraRegistro = getBrazilDateTimeFormatted();
+      const mensagemGrupoInicial = montarTextoGrupoOS(
+        idChamado,
+        proximoNumeroDiarioFormatado,
+        dataHoraRegistro
+      );
+
+      const { formattedDailyNumber, order: ordemCriada } = await registrarOS({
         ticketId: idChamado,
         clientId: clienteSelecionado.id,
         clientName: obterNomeClienteISPFY(clienteSelecionado),
@@ -411,18 +560,23 @@ export const QuickOSModal: React.FC<QuickOSModalProps> = ({
         observation: mensagem,
         wifiSsid: nomeRedeWifi.trim() || undefined,
         wifiPassword: senhaWifi.trim() || undefined,
+        vlan: vlanCliente.trim() || undefined,
+        openedBy: nomeOperador,
+        openedByEmail: user?.email || undefined,
         whatsappSent: !!(enviarGrupoAoCriar && grupoSelecionadoPhone),
         whatsappGroup: nomeGrupo,
-        fullMessage: montarTextoGrupoOS(idChamado, proximoNumeroDiarioFormatado),
+        fullMessage: mensagemGrupoInicial,
       });
 
+      const dataHoraEfetiva = `${ordemCriada.dateStr.split('-').reverse().join('/')} às ${ordemCriada.timeStr}`;
+      setDataHoraAberturaCriada(dataHoraEfetiva);
       setNumeroDiarioCriado(formattedDailyNumber);
       setEtapa(3);
       onSuccess?.(idChamado);
       toast.success(`O.S. #${formattedDailyNumber} criada hoje! (ISPFY #${idChamado})`);
 
       if (enviarGrupoAoCriar && grupoSelecionadoPhone) {
-        const texto = montarTextoGrupoOS(idChamado, formattedDailyNumber);
+        const texto = montarTextoGrupoOS(idChamado, formattedDailyNumber, dataHoraEfetiva);
         whapiService
           .sendGroupMessage(grupoSelecionadoPhone, texto)
           .then((resposta) => {
@@ -542,6 +696,13 @@ export const QuickOSModal: React.FC<QuickOSModalProps> = ({
                 </DialogTitle>
                 <Badge variant="outline" className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 text-[10px] font-semibold">
                   Hoje: #{contagemDiaria}
+                </Badge>
+                <Badge variant="outline" className="bg-secondary/70 text-foreground border-border text-[10px] font-medium gap-1">
+                  <User className="w-2.5 h-2.5 text-emerald-500" />
+                  {nomeOperador}
+                  <span className="text-muted-foreground">•</span>
+                  <Clock className="w-2.5 h-2.5 text-muted-foreground" />
+                  <span className="tabular-nums">{horarioAtualLive}</span>
                 </Badge>
               </div>
               {/* Indicador de etapas */}
@@ -782,6 +943,22 @@ export const QuickOSModal: React.FC<QuickOSModalProps> = ({
                   </div>
                 </div>
 
+                {/* VLAN (automática via SmartOLT/ISPFY ou manual) */}
+                <div className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-secondary/40 border border-border/70">
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <Label className="text-xs font-semibold text-foreground">VLAN</Label>
+                    {carregandoVlan && !vlanCliente && (
+                      <Loader2 className="w-3 h-3 animate-spin text-sky-500" />
+                    )}
+                  </div>
+                  <Input
+                    value={vlanCliente}
+                    onChange={(e) => setVlanCliente(e.target.value)}
+                    placeholder={carregandoVlan ? 'Consultando OLT...' : 'Ex: 110 (opcional)'}
+                    className="h-8 max-w-[200px] text-xs font-mono bg-background border-input"
+                  />
+                </div>
+
                 {/* Mensagem */}
                 <div className="space-y-1.5">
                   <Label className="text-xs font-semibold text-foreground">
@@ -902,12 +1079,34 @@ export const QuickOSModal: React.FC<QuickOSModalProps> = ({
 
                 {/* Resumo da O.S. */}
                 <div className="w-full p-4 rounded-xl bg-secondary/40 border border-border space-y-2 text-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground font-medium">Aberta por</span>
+                    <span className="text-foreground text-xs font-semibold inline-flex items-center gap-1">
+                      <User className="w-3.5 h-3.5 text-emerald-500" />
+                      {nomeOperador}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground font-medium">Data / Horário</span>
+                    <span className="text-foreground text-xs font-mono font-semibold inline-flex items-center gap-1">
+                      <Clock className="w-3.5 h-3.5 text-muted-foreground" />
+                      {dataHoraAberturaCriada || getBrazilDateTimeFormatted()}
+                    </span>
+                  </div>
                   <div className="flex items-start justify-between gap-2">
                     <span className="text-muted-foreground font-medium">Assunto</span>
                     <span className="text-foreground text-right font-semibold truncate max-w-[200px]">
                       {nomeAssunto}
                     </span>
                   </div>
+                  {vlanCliente.trim() && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-muted-foreground font-medium">VLAN</span>
+                      <span className="text-sky-600 dark:text-sky-400 text-xs font-mono font-semibold">
+                        {vlanCliente.trim()}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex items-center justify-between">
                     <span className="text-muted-foreground font-medium">Prioridade</span>
                     <Badge

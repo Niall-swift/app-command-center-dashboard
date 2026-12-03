@@ -23,6 +23,7 @@ import {
   Wifi,
   MapPin,
   CheckCircle2,
+  User,
 } from 'lucide-react';
 import type { DailyOSOrder } from '@/types/ispfy';
 import { whapiService, DEFAULT_AVL_WHATSAPP_GROUPS } from '@/services/whapi/whapiService';
@@ -57,7 +58,9 @@ export const DailyOSModal: React.FC<DailyOSModalProps> = ({
       ordem.subject.toLowerCase().includes(termo) ||
       ordem.formattedDailyNumber.includes(termo) ||
       (ordem.ticketId && ordem.ticketId.includes(termo)) ||
-      (ordem.phone && ordem.phone.includes(termo))
+      (ordem.phone && ordem.phone.includes(termo)) ||
+      (ordem.vlan && ordem.vlan.toLowerCase().includes(termo)) ||
+      (ordem.openedBy && ordem.openedBy.toLowerCase().includes(termo))
     );
   });
 
@@ -138,7 +141,7 @@ export const DailyOSModal: React.FC<DailyOSModalProps> = ({
             <Input
               value={termoBusca}
               onChange={(e) => setTermoBusca(e.target.value)}
-              placeholder="Buscar por cliente, assunto, nº diário ou ID ISPFY..."
+              placeholder="Buscar por cliente, quem abriu, assunto, nº diário ou ID ISPFY..."
               className="bg-background border-input pl-10 pr-4 h-10 text-xs rounded-xl text-foreground placeholder:text-muted-foreground focus:ring-emerald-500"
             />
           </div>
@@ -198,10 +201,18 @@ export const DailyOSModal: React.FC<DailyOSModalProps> = ({
                           <Tag className="w-3 h-3 text-emerald-500" />
                           {ordem.subject}
                         </span>
-                        {ordem.timeStr && (
-                          <span className="flex items-center gap-1">
+                        {ordem.openedBy && (
+                          <span className="flex items-center gap-1 text-foreground font-semibold bg-background/80 border border-border/70 px-1.5 py-0.5 rounded-md">
+                            <User className="w-3 h-3 text-emerald-500" />
+                            Aberta por: {ordem.openedBy}
+                          </span>
+                        )}
+                        {(ordem.timeStr || ordem.dateStr) && (
+                          <span className="flex items-center gap-1 font-mono text-foreground/90">
                             <Clock className="w-3 h-3 text-muted-foreground" />
-                            {ordem.timeStr}
+                            {ordem.dateStr
+                              ? `${ordem.dateStr.split('-').reverse().join('/')} às ${ordem.timeStr || '--:--'}`
+                              : ordem.timeStr}
                           </span>
                         )}
                         {ordem.phone && (
@@ -220,6 +231,11 @@ export const DailyOSModal: React.FC<DailyOSModalProps> = ({
                           <span className="flex items-center gap-1 text-emerald-700 dark:text-emerald-300 font-mono text-[11px] bg-emerald-500/10 px-1.5 py-0.5 rounded">
                             <Wifi className="w-3 h-3 text-emerald-500" />
                             {ordem.wifiSsid ? `SSID: ${ordem.wifiSsid}` : ''} {ordem.wifiPassword ? `| Senha: ${ordem.wifiPassword}` : ''}
+                          </span>
+                        )}
+                        {ordem.vlan && (
+                          <span className="flex items-center gap-1 text-sky-700 dark:text-sky-300 font-mono text-[11px] bg-sky-500/12 border border-sky-500/30 px-1.5 py-0.5 rounded font-semibold">
+                            VLAN: {ordem.vlan}
                           </span>
                         )}
                       </div>

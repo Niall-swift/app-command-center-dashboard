@@ -7,6 +7,16 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ClientOntStatusCard } from '@/components/chat/ClientOntStatusCard';
 import { SortableSidebarCard } from '@/components/chat/SortableSidebarCard';
+import { StatusHelpTooltip } from '@/components/ui/status-help-tooltip';
+import {
+  getContractStatusExplanation,
+  getInvoicePeriodExplanation,
+  getIpWanExplanation,
+  getPppoeStatusExplanation,
+  getUsage30dExplanation,
+  getVlanExplanation,
+} from '@/utils/connectionStatusMeta';
+import { extrairVlansISPFY } from '@/utils/ispfyFormatters';
 import {
   useChatSidebarLayout,
   type ChatSidebarWidgetId,
@@ -225,6 +235,7 @@ function ClientInfoCardInner({
   const [livePoints, setLivePoints] = useState<ISPFYLivePointStatus[]>([]);
   const [usageByPoint, setUsageByPoint] = useState<Record<string, ISPFYBandwidthSummary30d | null>>({});
   const [loadingUsageId, setLoadingUsageId] = useState<string | null>(null);
+  const [resolvedOntState, setResolvedOntState] = useState<SmartOltOnu | null>(null);
   const [sendingCsat, setSendingCsat] = useState(false);
   const [activeTags, setActiveTags] = useState<string[]>([]);
   const [aiEnabled, setAiEnabled] = useState(false);
@@ -245,6 +256,7 @@ function ClientInfoCardInner({
   useEffect(() => {
     if (!clientId) return;
     loadedForChatRef.current = null;
+    setResolvedOntState(null);
     setSavedIspfyId(null);
     setSavedOnuId(null);
     setChatMetaReadyFor(null);
@@ -289,6 +301,29 @@ function ClientInfoCardInner({
     }
     return Array.from(new Set(list));
   }, [logins, contracts]);
+
+  const handleOntResolvedLocal = useCallback(
+    (onu: SmartOltOnu | null) => {
+      setResolvedOntState(onu);
+      onOntResolved?.(onu);
+    },
+    [onOntResolved]
+  );
+
+  const resolvedVlans = useMemo(() => {
+    const ispfyVlans = extrairVlansISPFY({
+      logins,
+      livePoints,
+      contracts,
+    });
+    const ontVlans = [
+      ...(resolvedOntState?.vlans || []),
+      resolvedOntState?.vlan || '',
+    ]
+      .map((v) => String(v || '').trim())
+      .filter(Boolean);
+    return Array.from(new Set([...ontVlans, ...ispfyVlans]));
+  }, [logins, livePoints, contracts, resolvedOntState]);
 
   const ontFullNames = useMemo(() => {
     const list: string[] = [];
@@ -870,6 +905,22 @@ function ClientInfoCardInner({
     setShowFutureInvoices(false);
   }, [clientId]);
 
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const custom = event as CustomEvent<{ id?: string; client?: ISPFYClienteData }>;
+      const updated = custom.detail?.client;
+      const updatedId = String(custom.detail?.id || updated?.id || '').trim();
+      if (!updated || !updatedId) return;
+      client360Cache.delete(clientId);
+      if (String(ispfyData?.id || '') === updatedId) {
+        setIspfyData(updated);
+        onIspfyClientResolved?.(clientId, updated, false);
+      }
+    };
+    window.addEventListener('ispfy-client-updated', handler);
+    return () => window.removeEventListener('ispfy-client-updated', handler);
+  }, [clientId, ispfyData?.id, onIspfyClientResolved]);
+
   const { current: currentInvoices, future: futureInvoices } = useMemo(
     () => partitionCurrentAndFutureInvoices(invoices),
     [invoices]
@@ -981,7 +1032,7 @@ function ClientInfoCardInner({
         pppoeLogins={ontPppoeLogins}
         fullNames={ontFullNames}
         onSendMessage={onSendMessage}
-        onOntResolved={onOntResolved}
+        onOntResolved={handleOntResolvedLocal}
       />
     ),
 
@@ -1014,7 +1065,10 @@ function ClientInfoCardInner({
                     className="h-6 px-1.5 text-[10px] text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 gap-1"
                     onClick={() =>
                       navigate(`/ispfy/nova-os?clienteId=${ispfyData.id}`, {
-                        state: { preselectedClient: ispfyData },
+                        state: {
+                          preselectedClient: ispfyData,
+                          preselectedVlan: resolvedVlans[0] || '',
+                        },
                       })
                     }
                     title="Abrir Nova O.S. para este cliente"
@@ -1124,7 +1178,8 @@ function ClientInfoCardInner({
 
               {(() => {
                 const addr = getClientAddressLine(ispfyData);
-                if (!addr.line1 && !addr.line2) return null;
+                const complemento = String(ispfyData.endereco_cobranca_complemento || '').trim();
+                if (!addr.line1 && !addr.line2 && !complemento) return null;
                 return (
                   <div className="flex items-start gap-2">
                     <MapPin className="w-4 h-4 text-muted-foreground mt-0.5 shrink-0" />
@@ -1132,6 +1187,12 @@ function ClientInfoCardInner({
                       {addr.line1}
                       {addr.line1 && addr.line2 ? <br /> : null}
                       {addr.line2}
+                      {complemento ? (
+                        <>
+                          {(addr.line1 || addr.line2) ? <br /> : null}
+                          <span className="text-foreground/80 font-medium">Ref.: {complemento}</span>
+                        </>
+                      ) : null}
                     </p>
                   </div>
                 );
@@ -1227,16 +1288,40 @@ function ClientInfoCardInner({
                         <span className="text-[11px] font-bold text-foreground truncate flex-1">
                           {planTitle}
                         </span>
-                        <Badge
-                          variant={isBlocked ? 'destructive' : 'secondary'}
-                          className="text-[9px] h-4 px-1.5"
+                        <StatusHelpTooltip
+                          info={getContractStatusExplanation(
+                            isBlocked ? 'bloqueado' : isAtivo ? 'ativo' : statusStr || 'inativo'
+                          )}
+                          side="left"
+                          showHelpIcon
                         >
-                          {isBlocked ? 'Bloqueado' : isAtivo ? 'Ativo' : statusStr || 'Inativo'}
-                        </Badge>
+                          <Badge
+                            variant={isBlocked ? 'destructive' : 'secondary'}
+                            className="text-[9px] h-4 px-1.5"
+                          >
+                            {isBlocked ? 'Bloqueado' : isAtivo ? 'Ativo' : statusStr || 'Inativo'}
+                          </Badge>
+                        </StatusHelpTooltip>
                       </div>
                       <p className="text-[10px] text-muted-foreground font-mono truncate">
                         Login: {pppoeLogin}
                       </p>
+                      {(matchingPoint?.vlan || resolvedVlans.length > 0) && (() => {
+                        const vlanStr = matchingPoint?.vlan || resolvedVlans.join(' • ');
+                        return (
+                          <div className="flex items-center gap-1.5 text-[10px]">
+                            <StatusHelpTooltip
+                              info={getVlanExplanation(vlanStr)}
+                              side="left"
+                              showHelpIcon
+                            >
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-500/12 border border-sky-500/30 text-sky-700 dark:text-sky-300 font-mono font-semibold">
+                                VLAN: {vlanStr}
+                              </span>
+                            </StatusHelpTooltip>
+                          </div>
+                        );
+                      })()}
 
                       {isBlocked && (
                         <Button
@@ -1282,24 +1367,40 @@ function ClientInfoCardInner({
                       >
                         <div className="flex items-center justify-between gap-1.5">
                           <div className="flex items-center gap-1.5 text-[10px] font-bold min-w-0">
-                            {pt.conexaoStatus === 'online' ? (
-                              <Wifi className="w-3 h-3 text-emerald-500 shrink-0" />
-                            ) : (
-                              <WifiOff className="w-3 h-3 text-rose-500 shrink-0" />
-                            )}
-                            <span
-                              className={
-                                pt.conexaoStatus === 'online'
-                                  ? 'text-emerald-600 dark:text-emerald-400'
-                                  : 'text-rose-600 dark:text-rose-400'
-                              }
+                            <StatusHelpTooltip
+                              info={getPppoeStatusExplanation(
+                                pt.isBlocked ? 'bloqueado' : pt.conexaoStatus,
+                                pt.ipWan
+                              )}
+                              side="left"
+                              showHelpIcon
                             >
-                              {pt.conexaoStatus.toUpperCase()}
-                            </span>
-                            {pt.ipWan && (
-                              <span className="text-muted-foreground font-mono truncate">
-                                {pt.ipWan}
+                              <span className="inline-flex items-center gap-1">
+                                {pt.conexaoStatus === 'online' ? (
+                                  <Wifi className="w-3 h-3 text-emerald-500 shrink-0" />
+                                ) : (
+                                  <WifiOff className="w-3 h-3 text-rose-500 shrink-0" />
+                                )}
+                                <span
+                                  className={
+                                    pt.conexaoStatus === 'online'
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-rose-600 dark:text-rose-400'
+                                  }
+                                >
+                                  {pt.conexaoStatus.toUpperCase()}
+                                </span>
                               </span>
+                            </StatusHelpTooltip>
+                            {pt.ipWan && (
+                              <StatusHelpTooltip
+                                info={getIpWanExplanation(pt.ipWan)}
+                                side="left"
+                              >
+                                <span className="text-muted-foreground font-mono truncate border-b border-dotted border-muted-foreground/50 hover:text-foreground transition-colors">
+                                  {pt.ipWan}
+                                </span>
+                              </StatusHelpTooltip>
                             )}
                           </div>
                           <div className="flex items-center gap-1 shrink-0">
@@ -1337,7 +1438,11 @@ function ClientInfoCardInner({
                               ↓ <strong>{usage.downloadGb.toFixed(1)} GB</strong> • ↑{' '}
                               <strong>{usage.uploadGb.toFixed(1)} GB</strong>
                             </span>
-                            <span className="font-mono text-[9px]">30 dias</span>
+                            <StatusHelpTooltip info={getUsage30dExplanation()} side="left" showHelpIcon>
+                              <span className="font-mono text-[9px] border-b border-dotted border-muted-foreground/40">
+                                30 dias
+                              </span>
+                            </StatusHelpTooltip>
                           </div>
                         )}
                       </div>
@@ -1421,11 +1526,31 @@ function ClientInfoCardInner({
                         <span className={`text-[10px] font-semibold truncate ${dateTextClass}`}>
                           {formattedDate}
                         </span>
-                        <span
-                          className={`text-[9px] font-bold px-1.5 py-0.2 rounded-full border shrink-0 ${badgeClass}`}
-                        >
-                          {periodLabel}
-                        </span>
+                        {(isOverdue || isCurrentMonth || periodTag === 'next_month') ? (
+                          <StatusHelpTooltip
+                            info={getInvoicePeriodExplanation(
+                              isOverdue
+                                ? 'vencida'
+                                : isCurrentMonth
+                                  ? 'mes_atual'
+                                  : 'proximo_mes'
+                            )}
+                            side="left"
+                            showHelpIcon
+                          >
+                            <span
+                              className={`text-[9px] font-bold px-1.5 py-0.2 rounded-full border shrink-0 ${badgeClass}`}
+                            >
+                              {periodLabel}
+                            </span>
+                          </StatusHelpTooltip>
+                        ) : (
+                          <span
+                            className={`text-[9px] font-bold px-1.5 py-0.2 rounded-full border shrink-0 ${badgeClass}`}
+                          >
+                            {periodLabel}
+                          </span>
+                        )}
                       </div>
                       <span className={`text-[10px] font-bold shrink-0 tabular-nums ${dateTextClass}`}>
                         R$ {f.valor}

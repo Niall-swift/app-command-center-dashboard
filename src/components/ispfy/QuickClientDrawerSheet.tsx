@@ -33,6 +33,15 @@ import {
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
+import { StatusHelpTooltip } from '@/components/ui/status-help-tooltip';
+import {
+  getIpWanExplanation,
+  getOntStatusExplanation,
+  getOpticalSignalExplanation,
+  getPppoeStatusExplanation,
+  getVlanExplanation,
+} from '@/utils/connectionStatusMeta';
+import { extrairVlansISPFY } from '@/utils/ispfyFormatters';
 import { ispfyService } from '@/services/ispfy/ispfyService';
 import { smartOltService } from '@/services/smartolt/smartOltService';
 import { whapiService } from '@/services/whapi/whapiService';
@@ -245,6 +254,19 @@ export const QuickClientDrawerSheet: React.FC<QuickClientDrawerSheetProps> = ({
             })
             .catch(() => null);
           matchedOnu = ontRes?.onu || null;
+          if (matchedOnu) {
+            const vlanRes = await smartOltService
+              .getOnuVlan(matchedOnu.unique_external_id || matchedOnu.id, forceLiveOnt)
+              .catch(() => null);
+            if (vlanRes && (vlanRes.vlan || vlanRes.vlans.length > 0)) {
+              matchedOnu = {
+                ...matchedOnu,
+                vlan: vlanRes.vlan || matchedOnu.vlan,
+                vlans: vlanRes.vlans.length > 0 ? vlanRes.vlans : matchedOnu.vlans,
+                service_ports: vlanRes.service_ports,
+              };
+            }
+          }
         }
 
         setOnu(matchedOnu);
@@ -611,17 +633,29 @@ export const QuickClientDrawerSheet: React.FC<QuickClientDrawerSheetProps> = ({
             ) : onu && ontMeta ? (
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <Badge variant="outline" className={`text-[11px] font-semibold ${ontMeta.badgeClass}`}>
-                    <span className={`w-1.5 h-1.5 rounded-full mr-1.5 ${ontMeta.dotClass}`} />
-                    {ontMeta.label}
-                  </Badge>
-                  <div className="flex items-center gap-1.5">
-                    <Signal className={`w-3.5 h-3.5 ${signalMeta.textClass}`} />
-                    <span className={`text-xs font-bold tabular-nums ${signalMeta.textClass}`}>
-                      {rxPower !== null ? `${rxPower.toFixed(2)} dBm` : 'Sem sinal'}
-                    </span>
-                    <span className="text-[10px] text-muted-foreground">({signalMeta.label})</span>
-                  </div>
+                  <StatusHelpTooltip
+                    info={getOntStatusExplanation(onu.status)}
+                    side="left"
+                    showHelpIcon
+                  >
+                    <Badge variant="outline" className={`text-[11px] font-semibold ${ontMeta.badgeClass}`}>
+                      <span className={`w-1.5 h-1.5 rounded-full mr-1.5 ${ontMeta.dotClass}`} />
+                      {ontMeta.label}
+                    </Badge>
+                  </StatusHelpTooltip>
+                  <StatusHelpTooltip
+                    info={getOpticalSignalExplanation(rxPower)}
+                    side="left"
+                    showHelpIcon
+                  >
+                    <div className="flex items-center gap-1.5 border-b border-dotted border-muted-foreground/40">
+                      <Signal className={`w-3.5 h-3.5 ${signalMeta.textClass}`} />
+                      <span className={`text-xs font-bold tabular-nums ${signalMeta.textClass}`}>
+                        {rxPower !== null ? `${rxPower.toFixed(2)} dBm` : 'Sem sinal'}
+                      </span>
+                      <span className="text-[10px] text-muted-foreground">({signalMeta.label})</span>
+                    </div>
+                  </StatusHelpTooltip>
                 </div>
 
                 {rxPower !== null && (
@@ -652,6 +686,38 @@ export const QuickClientDrawerSheet: React.FC<QuickClientDrawerSheetProps> = ({
                     </span>
                   </button>
                 </div>
+
+                {(() => {
+                  const ispfyVlans = extrairVlansISPFY({ logins, livePoints, contracts });
+                  const vlans = Array.from(
+                    new Set([
+                      ...(onu.vlans || []),
+                      onu.vlan || '',
+                      ...ispfyVlans,
+                    ].map((v) => String(v || '').trim()).filter(Boolean))
+                  );
+                  if (vlans.length === 0) return null;
+                  const vlanLabel = vlans.join(' • ');
+                  return (
+                    <div className="flex items-center justify-between gap-2 rounded-xl bg-sky-500/8 border border-sky-500/25 px-2.5 py-1.5 text-[11px]">
+                      <span className="text-muted-foreground font-medium">VLAN de Serviço</span>
+                      <StatusHelpTooltip
+                        info={getVlanExplanation(vlanLabel)}
+                        side="left"
+                        showHelpIcon
+                      >
+                        <button
+                          type="button"
+                          onClick={() => copyText(vlans[0], 'vlan', 'VLAN')}
+                          className="font-mono font-bold text-sky-700 dark:text-sky-300 inline-flex items-center gap-1 hover:underline"
+                        >
+                          <span>{vlanLabel}</span>
+                          <Copy className="w-3 h-3 opacity-60" />
+                        </button>
+                      </StatusHelpTooltip>
+                    </div>
+                  );
+                })()}
               </div>
             ) : (
               <p className="text-xs text-muted-foreground">
@@ -691,18 +757,27 @@ export const QuickClientDrawerSheet: React.FC<QuickClientDrawerSheetProps> = ({
                         <span className="text-xs font-semibold text-foreground truncate">
                           {pt.planoNome || seed?.plano || pt.nomePonto || `Ponto #${pt.idPonto}`}
                         </span>
-                        <Badge
-                          variant="outline"
-                          className={`text-[10px] ${
-                            pt.isBlocked
-                              ? 'border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                              : online
-                              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                              : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
-                          }`}
+                        <StatusHelpTooltip
+                          info={getPppoeStatusExplanation(
+                            pt.isBlocked ? 'bloqueado' : pt.conexaoStatus,
+                            pt.ipWan
+                          )}
+                          side="left"
+                          showHelpIcon
                         >
-                          {pt.isBlocked ? 'Bloqueado' : online ? 'Online' : 'Offline'}
-                        </Badge>
+                          <Badge
+                            variant="outline"
+                            className={`text-[10px] ${
+                              pt.isBlocked
+                                ? 'border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                                : online
+                                ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                            }`}
+                          >
+                            {pt.isBlocked ? 'Bloqueado' : online ? 'Online' : 'Offline'}
+                          </Badge>
+                        </StatusHelpTooltip>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
@@ -716,7 +791,13 @@ export const QuickClientDrawerSheet: React.FC<QuickClientDrawerSheetProps> = ({
                             <Copy className="w-2.5 h-2.5 opacity-60" />
                           </button>
                         )}
-                        {pt.ipWan && <span className="font-mono">• IP {pt.ipWan}</span>}
+                        {pt.ipWan && (
+                          <StatusHelpTooltip info={getIpWanExplanation(pt.ipWan)} side="left">
+                            <span className="font-mono border-b border-dotted border-muted-foreground/40">
+                              • IP {pt.ipWan}
+                            </span>
+                          </StatusHelpTooltip>
+                        )}
                       </div>
                     </div>
                   );

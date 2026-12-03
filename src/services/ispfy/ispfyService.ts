@@ -488,7 +488,7 @@ class ISPFYService {
   // =====================================================================
 
   private async writeRequest<T>(
-    method: 'post' | 'put' | 'delete',
+    method: 'post' | 'put' | 'patch' | 'delete',
     endpoint: string,
     data?: Record<string, unknown>
   ): Promise<T> {
@@ -2695,9 +2695,110 @@ class ISPFYService {
         const msg = response.message?.replace(/<br \/>/g, ', ') || 'Erro de validação no ISPFY';
         return { success: false, message: msg };
       }
+      this.clearRecentGetCache();
       return { success: true, message: 'Cliente atualizado com sucesso!' };
     } catch (error: any) {
       return { success: false, message: error.response?.data?.message || 'Erro ao atualizar cliente.' };
+    }
+  }
+
+  /**
+   * Atualiza dados cadastrais do assinante no ISPFY (/api/object/cliente/{id})
+   * e sincroniza o contato principal em /cliente/contato quando telefone é informado.
+   */
+  async updateClienteDadosCadastrais(
+    id: string,
+    fields: {
+      nome_razao?: string;
+      fone_whatsapp?: string;
+      fone_celular?: string;
+      fone_residencial?: string;
+      email?: string;
+      endereco_cobranca_cep?: string;
+      endereco_cobranca_rua?: string;
+      endereco_cobranca_numero?: string;
+      endereco_cobranca_bairro?: string;
+      endereco_cobranca_complemento?: string;
+      obs?: string;
+    }
+  ): Promise<{ success: boolean; message: string; updatedClient?: ISPFYClienteData | null }> {
+    const cleanId = String(id || '').trim();
+    if (!cleanId) {
+      return { success: false, message: 'ID do cliente no ISPFY não informado.' };
+    }
+
+    const payload: Record<string, unknown> = {};
+    for (const [key, rawVal] of Object.entries(fields)) {
+      if (rawVal === undefined) continue;
+      payload[key] = typeof rawVal === 'string' ? rawVal.trim() : rawVal;
+    }
+
+    if (Object.keys(payload).length === 0) {
+      return { success: false, message: 'Nenhum campo alterado para enviar.' };
+    }
+
+    try {
+      let response: any;
+      try {
+        response = await this.writeRequest<any>('put', `/cliente/${cleanId}`, payload);
+      } catch (putErr: any) {
+        if (putErr?.response?.status === 405) {
+          response = await this.writeRequest<any>('patch', `/cliente/${cleanId}`, payload);
+        } else {
+          throw putErr;
+        }
+      }
+
+      if (response?.type === 'error') {
+        const msg =
+          String(response.message || '')
+            .replace(/<br\s*\/?>/gi, ', ')
+            .trim() || 'Erro de validação ao atualizar cadastro no ISPFY.';
+        return { success: false, message: msg };
+      }
+
+      // Sincroniza telefone principal na tabela auxiliar /cliente/contato (best-effort)
+      const phoneValue = String(fields.fone_whatsapp || fields.fone_celular || '').trim();
+      if (phoneValue) {
+        try {
+          const contatos = await this.getClienteContatos(cleanId);
+          const alvo =
+            contatos.find((ct) => ct.tipo_contato === 'c' || ct.pode_enviar_mensagem === 's') ||
+            contatos[0];
+          if (alvo?.id) {
+            await this.writeRequest('put', `/cliente/contato/${alvo.id}`, {
+              contato: phoneValue,
+            }).catch(() => undefined);
+          } else {
+            await this.writeRequest('post', '/cliente/contato', {
+              id_cliente: cleanId,
+              contato: phoneValue,
+              tipo_contato: 'c',
+              pode_enviar_mensagem: 's',
+            }).catch(() => undefined);
+          }
+        } catch {
+          // não falha a operação principal se /cliente/contato não aceitar escrita
+        }
+      }
+
+      this.clearRecentGetCache();
+      const updatedClient = await this.getClienteById(cleanId).catch(() => null);
+      return {
+        success: true,
+        message: 'Cadastro atualizado no ISPFY com sucesso!',
+        updatedClient,
+      };
+    } catch (error: any) {
+      const apiMsg =
+        error?.response?.data?.message ||
+        error?.response?.data?.details ||
+        error?.message ||
+        'Erro de comunicação ao atualizar cadastro no ISPFY.';
+      return {
+        success: false,
+        message: String(apiMsg).replace(/<br\s*\/?>/gi, ', ').trim(),
+      };
     }
   }
 
@@ -4022,6 +4123,16 @@ class ISPFYService {
       planoNome: row?.plano_contratado_nome
         ? String(row.plano_contratado_nome)
         : undefined,
+      vlan:
+        String(
+          row?.vlan ||
+            row?.vlan_id ||
+            row?.id_vlan ||
+            row?.svlan ||
+            row?.cvlan ||
+            row?.vlan_tag ||
+            ''
+        ).trim() || undefined,
       uploadMesKbytes: row?.upload_mes_kbytes
         ? Number(row.upload_mes_kbytes)
         : undefined,

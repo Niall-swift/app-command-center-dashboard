@@ -37,6 +37,7 @@ import {
   RefreshCw,
   Eye,
   Sparkles,
+  Clock,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -65,7 +66,14 @@ import { IconeWhatsApp } from '@/components/icons/IconeWhatsApp';
 import { DailyOSModal } from '@/components/ispfy/DailyOSModal';
 import { useDailyOS } from '@/hooks/useDailyOS';
 import { usePinnedOsGroup } from '@/hooks/usePinnedOsGroup';
+import { useAuth } from '@/contexts/AuthContext';
+import {
+  getBrazilDateTimeFormatted,
+  getBrazilTimeFormatted,
+  resolveOsOperatorName,
+} from '@/services/dailyOSService';
 import { ispfyService } from '@/services/ispfy/ispfyService';
+import { smartOltService } from '@/services/smartolt/smartOltService';
 import { whapiService, DEFAULT_AVL_WHATSAPP_GROUPS } from '@/services/whapi/whapiService';
 import type {
   ISPFYClienteData,
@@ -77,6 +85,7 @@ import type { WhapiGroup } from '@/types/whapi';
 import {
   ROTULOS_PRIORIDADE_OS,
   buscarClientesISPFYHibrido,
+  extrairVlansISPFY,
   gerarLinksMapaCliente,
   isRegistroAtivo,
   montarEnderecoISPFY,
@@ -178,6 +187,7 @@ export const DEFAULT_OS_TEMPLATE =
 📞 *Contato:* {telefone}
 📶 *Plano:* {plano}
 {logins}
+{vlan_linha}
 {wifi}
 {problemas}
 📌 *Assunto:* {assunto}
@@ -185,18 +195,65 @@ export const DEFAULT_OS_TEMPLATE =
 {endereco}
 {referencia}
 {observacao}
-{mapa}`;
+{mapa}
+🧑‍💻 *Aberta por:* {aberto_por} às {horario}`;
 
-const CHAVE_STORAGE_TEMPLATE = 'avl_os_template_structure_v2';
+const CHAVE_STORAGE_TEMPLATE = 'avl_os_template_structure_v4';
+const CHAVE_STORAGE_TEMPLATE_LEGACY_V3 = 'avl_os_template_structure_v3';
+const CHAVE_STORAGE_TEMPLATE_LEGACY = 'avl_os_template_structure_v2';
+
+const loadInitialOsTemplate = (): string => {
+  try {
+    const savedV4 = localStorage.getItem(CHAVE_STORAGE_TEMPLATE);
+    if (savedV4 && savedV4.trim()) return savedV4;
+
+    const savedV3 = localStorage.getItem(CHAVE_STORAGE_TEMPLATE_LEGACY_V3);
+    if (savedV3 && savedV3.trim()) {
+      let upgraded = savedV3;
+      if (!upgraded.includes('{vlan}') && !upgraded.includes('{vlan_linha}')) {
+        upgraded = upgraded.includes('{logins}')
+          ? upgraded.replace('{logins}', '{logins}\n{vlan_linha}')
+          : upgraded.includes('{plano}')
+            ? upgraded.replace('{plano}', '{plano}\n{vlan_linha}')
+            : `${upgraded.trimEnd()}\n{vlan_linha}`;
+      }
+      localStorage.setItem(CHAVE_STORAGE_TEMPLATE, upgraded);
+      return upgraded;
+    }
+
+    const savedV2 = localStorage.getItem(CHAVE_STORAGE_TEMPLATE_LEGACY);
+    if (savedV2 && savedV2.trim()) {
+      let upgraded = savedV2;
+      if (!upgraded.includes('{vlan}') && !upgraded.includes('{vlan_linha}')) {
+        upgraded = upgraded.includes('{logins}')
+          ? upgraded.replace('{logins}', '{logins}\n{vlan_linha}')
+          : `${upgraded.trimEnd()}\n{vlan_linha}`;
+      }
+      if (!upgraded.includes('{aberto_por}') && !upgraded.includes('{horario}')) {
+        upgraded = `${upgraded.trimEnd()}\n🧑‍💻 *Aberta por:* {aberto_por} às {horario}`;
+      }
+      localStorage.setItem(CHAVE_STORAGE_TEMPLATE, upgraded);
+      return upgraded;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_OS_TEMPLATE;
+};
 
 const VARIAVEIS_TEMPLATE_OS = [
   { tag: '{numero_diario}', rotulo: 'Nº O.S. do Dia', desc: 'Ex: #01, #02 (Reinicia todo dia às 00:00)' },
   { tag: '{numero_os}', rotulo: 'ID ISPFY', desc: 'Ex: #12345 (ID oficial no sistema)' },
   { tag: '{data_hoje}', rotulo: 'Data Atual', desc: 'Ex: 15/10/2026' },
+  { tag: '{horario}', rotulo: 'Horário Abertura', desc: 'Ex: 14:35 (Horário de Brasília)' },
+  { tag: '{data_hora}', rotulo: 'Data e Hora', desc: 'Ex: 15/10/2026 às 14:35' },
+  { tag: '{aberto_por}', rotulo: 'Quem Abriu', desc: 'Nome do operador conectado' },
   { tag: '{cliente}', rotulo: 'Cliente', desc: 'Nome completo' },
   { tag: '{telefone}', rotulo: 'Telefone', desc: 'Contato / Celular' },
   { tag: '{plano}', rotulo: 'Plano', desc: 'Plano de Internet' },
   { tag: '{logins}', rotulo: 'PPPoE (Login/Senha)', desc: 'Credenciais completas' },
+  { tag: '{vlan_linha}', rotulo: 'Linha VLAN', desc: 'Ex: 🔌 *VLAN:* 110 (oculta se vazio)' },
+  { tag: '{vlan}', rotulo: 'Número da VLAN', desc: 'Apenas número/etiqueta da VLAN' },
   { tag: '{pppoe}', rotulo: 'Usuário PPPoE', desc: 'Apenas login' },
   { tag: '{senha}', rotulo: 'Senha PPPoE', desc: 'Apenas senha' },
   { tag: '{wifi}', rotulo: 'Wi-Fi (Nome/Senha)', desc: 'Dados da rede Wi-Fi definidos' },
@@ -217,7 +274,11 @@ const ISPFYNovaOS: React.FC = () => {
   const clienteIdParam = searchParams.get('clienteId')?.trim() || '';
   const buscaParam = searchParams.get('busca')?.trim() || '';
   const statePreselectedClient =
-    (location.state as { preselectedClient?: ISPFYClienteData } | null)?.preselectedClient ?? null;
+    (location.state as { preselectedClient?: ISPFYClienteData; preselectedVlan?: string } | null)
+      ?.preselectedClient ?? null;
+  const statePreselectedVlan =
+    (location.state as { preselectedClient?: ISPFYClienteData; preselectedVlan?: string } | null)
+      ?.preselectedVlan?.trim() || '';
 
   // Busca de clientes e vínculo de plano/logins
   const [termoBusca, setTermoBusca] = useState('');
@@ -229,6 +290,8 @@ const ISPFYNovaOS: React.FC = () => {
   const [loginsCliente, setLoginsCliente] = useState<ISPFYLoginData[]>([]);
   const [contratosCliente, setContratosCliente] = useState<ISPFYContratoData[]>([]);
   const [planoCliente, setPlanoCliente] = useState('');
+  const [vlanCliente, setVlanCliente] = useState('');
+  const [carregandoVlan, setCarregandoVlan] = useState(false);
   const [todosPlanos, setTodosPlanos] = useState<ISPFYPlanoData[]>([]);
   const [carregandoPlano, setCarregandoPlano] = useState(false);
   const [editandoPlano, setEditandoPlano] = useState(false);
@@ -258,6 +321,29 @@ const ISPFYNovaOS: React.FC = () => {
   const [senhaWifi, setSenhaWifi] = useState('');
 
   // Estado da criação e modal de acompanhamento diário
+  const { user, userData, panelProfile } = useAuth();
+  const nomeOperador = useMemo(
+    () =>
+      resolveOsOperatorName({
+        panelName: panelProfile?.name,
+        userDataDisplayName: userData?.displayName,
+        userDataName: userData?.name,
+        userDisplayName: user?.displayName,
+        userEmail: user?.email,
+      }),
+    [panelProfile?.name, userData?.displayName, userData?.name, user?.displayName, user?.email]
+  );
+  const [horarioAtualLive, setHorarioAtualLive] = useState<string>(() => getBrazilTimeFormatted());
+  const [horarioAberturaCriada, setHorarioAberturaCriada] = useState<string | null>(null);
+  const [dataHoraAberturaCriada, setDataHoraAberturaCriada] = useState<string | null>(null);
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      setHorarioAtualLive(getBrazilTimeFormatted());
+    }, 30_000);
+    return () => clearInterval(id);
+  }, []);
+
   const [criandoOS, setCriandoOS] = useState(false);
   const [osCriada, setOsCriada] = useState(false);
   const [idChamadoCriado, setIdChamadoCriado] = useState('');
@@ -271,6 +357,7 @@ const ISPFYNovaOS: React.FC = () => {
     orders: ordensDoDia,
     formattedDate: dataFormatada,
     registerOS: registrarOS,
+    updateOrderMessage: atualizarMensagemOS,
   } = useDailyOS();
 
   // ─── Grupo WhatsApp Fixo (persistido no Firestore + localStorage) ─────────
@@ -324,9 +411,7 @@ const ISPFYNovaOS: React.FC = () => {
   }, [pinnedGroupPhone]);
 
   // Customização da Estrutura / Template da O.S.
-  const [modeloOS, setModeloOS] = useState<string>(
-    () => localStorage.getItem(CHAVE_STORAGE_TEMPLATE) || DEFAULT_OS_TEMPLATE
-  );
+  const [modeloOS, setModeloOS] = useState<string>(loadInitialOsTemplate);
   const [modalModeloAberto, setModalModeloAberto] = useState(false);
   const [textoTemporarioModelo, setTextoTemporarioModelo] = useState(modeloOS);
   const campoModeloRef = useRef<HTMLTextAreaElement | null>(null);
@@ -452,11 +537,18 @@ const ISPFYNovaOS: React.FC = () => {
     setTermoBusca(obterNomeClienteISPFY(clienteBase));
     setPontoReferencia(clienteBase.endereco_cobranca_complemento || '');
     setTextoManualOS(null);
+    setVlanCliente(
+      statePreselectedClient?.id && String(statePreselectedClient.id) === String(clienteBase.id || '')
+        ? statePreselectedVlan
+        : ''
+    );
+    setCarregandoVlan(false);
 
     if (!clienteBase.id) {
       setLoginsCliente([]);
       setContratosCliente([]);
       setPlanoCliente('');
+      setVlanCliente('');
       setCarregandoPlano(false);
       return;
     }
@@ -492,6 +584,58 @@ const ISPFYNovaOS: React.FC = () => {
       if (detalhes.allPlanos && detalhes.allPlanos.length > 0) {
         setTodosPlanos(detalhes.allPlanos);
       }
+
+      const ispfyVlans = extrairVlansISPFY({
+        logins: detalhes.logins as Array<Record<string, unknown>>,
+        contracts: detalhes.contratos as Array<Record<string, unknown>>,
+      });
+      if (ispfyVlans.length > 0) {
+        setVlanCliente(ispfyVlans.join(' • '));
+      }
+
+      // Busca complementar da VLAN via SmartOLT (get_onu_details / service_ports)
+      const pppoeList = Array.from(
+        new Set(
+          detalhes.logins
+            .map((l) => String(l.usuario || l.login || '').trim())
+            .filter((v) => v.length >= 3)
+        )
+      );
+      const clientNameStr = obterNomeClienteISPFY(clienteBase, '');
+      const fullNamesList =
+        clientNameStr && clientNameStr !== 'Sem nome' && clientNameStr.includes(' ')
+          ? [clientNameStr]
+          : [];
+
+      if (pppoeList.length > 0 || fullNamesList.length > 0) {
+        setCarregandoVlan(true);
+        smartOltService
+          .findClientOnu({ pppoeLogins: pppoeList, fullNames: fullNamesList, live: false })
+          .then(async (ontMatch) => {
+            if (!ontMatch.onu) return;
+            const extId = ontMatch.onu.unique_external_id || ontMatch.onu.id;
+            const vlanRes = await smartOltService.getOnuVlan(extId).catch(() => null);
+            if (String(clienteSelecionadoRef.current?.id || '') !== String(clienteBase.id)) {
+              return;
+            }
+            const smartVlans = Array.from(
+              new Set(
+                [...(vlanRes?.vlans || []), vlanRes?.vlan || '', ...ispfyVlans]
+                  .map((v) => String(v || '').trim())
+                  .filter(Boolean)
+              )
+            );
+            if (smartVlans.length > 0) {
+              setVlanCliente((atual) => (atual.trim() ? atual : smartVlans.join(' • ')));
+            }
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            if (String(clienteSelecionadoRef.current?.id || '') === String(clienteBase.id)) {
+              setCarregandoVlan(false);
+            }
+          });
+      }
     } catch (erro) {
       console.error('Erro ao resolver plano e detalhes do cliente:', erro);
       if (String(clienteSelecionadoRef.current?.id || '') === String(clienteBase.id)) {
@@ -504,7 +648,7 @@ const ISPFYNovaOS: React.FC = () => {
         setCarregandoPlano(false);
       }
     }
-  }, []);
+  }, [statePreselectedClient?.id, statePreselectedVlan]);
 
   // ─── Pré-seleção automática via ?clienteId= ou state vindo do Chat / Inteligência ───
   useEffect(() => {
@@ -577,6 +721,9 @@ const ISPFYNovaOS: React.FC = () => {
     if (planoCliente.trim()) {
       descricao += `\nPlano: ${planoCliente.trim()}`;
     }
+    if (vlanCliente.trim()) {
+      descricao += `\nVLAN: ${vlanCliente.trim()}`;
+    }
     if (nomeRedeWifi.trim() || senhaWifi.trim()) {
       const partesWifi: string[] = [];
       if (nomeRedeWifi.trim()) partesWifi.push(`Wi-Fi: ${nomeRedeWifi.trim()}`);
@@ -592,12 +739,17 @@ const ISPFYNovaOS: React.FC = () => {
     if (enderecoCliente) {
       descricao += `\nEndereço: ${enderecoCliente}`;
     }
+    descricao += `\nAberta por: ${nomeOperador} em ${getBrazilDateTimeFormatted()}`;
     return descricao || 'Sem descrição';
   };
 
   // ─── Gerador da Estrutura da O.S. a partir do Template ──────────────────────
   const gerarTextoOS = useCallback(
-    (idChamadoSobrescrito?: string, numeroDiarioSobrescrito?: string): string => {
+    (
+      idChamadoSobrescrito?: string,
+      numeroDiarioSobrescrito?: string,
+      horarioSobrescrito?: string
+    ): string => {
       if (!clienteSelecionado) {
         return 'Selecione um cliente à esquerda para visualizar a mensagem da O.S. em tempo real.';
       }
@@ -664,12 +816,24 @@ const ISPFYNovaOS: React.FC = () => {
         }
       }
 
+      const horarioEfetivo =
+        horarioSobrescrito || horarioAberturaCriada || horarioAtualLive;
+      const dataHoraEfetiva = dataHoraAberturaCriada || `${dataFormatada} às ${horarioEfetivo}`;
+
+      const vlanLimpa = vlanCliente.trim();
+      const textoVlanLinha = vlanLimpa ? `🔌 *VLAN:* ${vlanLimpa}` : '';
+
       texto = texto
         .replace(/{data_hoje}/g, dataFormatada)
+        .replace(/{horario}/g, horarioEfetivo)
+        .replace(/{data_hora}/g, dataHoraEfetiva)
+        .replace(/{aberto_por}/g, nomeOperador)
         .replace(/{cliente}/g, nomeCliente)
         .replace(/{telefone}/g, telefoneCliente)
         .replace(/{plano}/g, plano)
         .replace(/{logins}/g, textoLogins)
+        .replace(/{vlan_linha}/g, textoVlanLinha)
+        .replace(/{vlan}/g, vlanLimpa)
         .replace(/{pppoe}/g, usuarioPppoe)
         .replace(/{senha}/g, senhaPppoe)
         .replace(/{wifi_nome}/g, nomeRedeWifi.trim())
@@ -707,6 +871,11 @@ const ISPFYNovaOS: React.FC = () => {
       modeloOS,
       enderecoCliente,
       linksMapa.urlDireta,
+      vlanCliente,
+      horarioAberturaCriada,
+      horarioAtualLive,
+      dataHoraAberturaCriada,
+      nomeOperador,
     ]
   );
 
@@ -768,7 +937,11 @@ const ISPFYNovaOS: React.FC = () => {
       const grupoDestino = gruposDisponiveis.find((grupo) => grupo.phone === grupoSelecionadoPhone);
       const nomeGrupo = grupoDestino?.name || 'Grupo de Operação';
 
-      const { formattedDailyNumber } = await registrarOS({
+      const agora = new Date();
+      const horarioRegistro = getBrazilTimeFormatted(agora);
+      const dataHoraRegistro = getBrazilDateTimeFormatted(agora);
+
+      const { formattedDailyNumber, order: ordemCriada } = await registrarOS({
         ticketId: novoChamadoId,
         clientId: clienteSelecionado.id,
         clientName: obterNomeClienteISPFY(clienteSelecionado),
@@ -781,11 +954,16 @@ const ISPFYNovaOS: React.FC = () => {
         observation: observacao,
         wifiSsid: nomeRedeWifi.trim() || undefined,
         wifiPassword: senhaWifi.trim() || undefined,
+        vlan: vlanCliente.trim() || undefined,
+        openedBy: nomeOperador,
+        openedByEmail: user?.email || undefined,
         whatsappSent: !!(enviarGrupoAoCriar && grupoSelecionadoPhone),
         whatsappGroup: nomeGrupo,
         fullMessage: '',
       });
 
+      setHorarioAberturaCriada(ordemCriada.timeStr || horarioRegistro);
+      setDataHoraAberturaCriada(dataHoraRegistro);
       setNumeroDiarioCriado(formattedDailyNumber);
       setOsCriada(true);
       toast.success(`O.S. #${formattedDailyNumber} registrada hoje! (ISPFY #${novoChamadoId})`);
@@ -795,7 +973,13 @@ const ISPFYNovaOS: React.FC = () => {
           ? textoManualOS
               .replace(/NOVA O.S.|PENDENTE/g, `#${novoChamadoId}`)
               .replace(/{numero_diario}/g, formattedDailyNumber)
-          : gerarTextoOS(novoChamadoId, formattedDailyNumber);
+          : gerarTextoOS(
+              novoChamadoId,
+              formattedDailyNumber,
+              ordemCriada.timeStr || horarioRegistro
+            );
+
+      void atualizarMensagemOS(ordemCriada.id, mensagemFinal);
 
       if (enviarGrupoAoCriar && grupoSelecionadoPhone) {
         whapiService
@@ -891,9 +1075,14 @@ const ISPFYNovaOS: React.FC = () => {
     setOsCriada(false);
     setIdChamadoCriado('');
     setNumeroDiarioCriado(null);
+    setHorarioAberturaCriada(null);
+    setDataHoraAberturaCriada(null);
+    setHorarioAtualLive(getBrazilTimeFormatted());
     setLoginsCliente([]);
     setContratosCliente([]);
     setPlanoCliente('');
+    setVlanCliente('');
+    setCarregandoVlan(false);
     setGrupoEnviadoComSucesso(null);
     setTextoManualOS(null);
     setEditandoMensagemAoVivo(false);
@@ -995,8 +1184,17 @@ const ISPFYNovaOS: React.FC = () => {
                     </button>
                   )}
                 </div>
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  Registro no ISPFY + despacho imediato no grupo do WhatsApp ({dataFormatada}).
+                <p className="text-xs text-muted-foreground mt-0.5 flex items-center gap-2 flex-wrap">
+                  <span>
+                    Registro no ISPFY + despacho imediato no grupo do WhatsApp ({dataFormatada}).
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded-md bg-secondary/80 border border-border/70 px-2 py-0.5 text-[11px] font-medium text-foreground">
+                    <User className="w-3 h-3 text-emerald-500" />
+                    {nomeOperador}
+                    <span className="text-muted-foreground">•</span>
+                    <Clock className="w-3 h-3 text-muted-foreground" />
+                    <span className="tabular-nums">{horarioAtualLive}</span>
+                  </span>
                 </p>
               </div>
             </div>
@@ -1107,11 +1305,33 @@ const ISPFYNovaOS: React.FC = () => {
                 {/* Resumo */}
                 <div className="rounded-xl border border-border/70 divide-y divide-border/60 text-xs bg-secondary/25 overflow-hidden">
                   <div className="flex justify-between items-center px-3.5 py-2.5">
+                    <span className="text-muted-foreground">Aberta por</span>
+                    <span className="font-semibold text-foreground inline-flex items-center gap-1.5">
+                      <User className="w-3.5 h-3.5 text-emerald-500" />
+                      {nomeOperador}
+                    </span>
+                  </div>
+                  <div className="flex justify-between items-center px-3.5 py-2.5">
+                    <span className="text-muted-foreground">Data / Horário</span>
+                    <span className="font-mono font-semibold text-foreground inline-flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-muted-foreground" />
+                      {dataHoraAberturaCriada || `${dataFormatada} às ${horarioAberturaCriada || horarioAtualLive}`}
+                    </span>
+                  </div>
+                  <div className="flex justify-between items-center px-3.5 py-2.5">
                     <span className="text-muted-foreground">Plano</span>
                     <span className="font-semibold text-emerald-600 dark:text-emerald-400">
                       {planoCliente || 'Não especificado'}
                     </span>
                   </div>
+                  {vlanCliente.trim() && (
+                    <div className="flex justify-between items-center px-3.5 py-2.5">
+                      <span className="text-muted-foreground">VLAN</span>
+                      <span className="font-mono font-semibold text-sky-600 dark:text-sky-400">
+                        {vlanCliente.trim()}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex justify-between items-center px-3.5 py-2.5">
                     <span className="text-muted-foreground">Assunto</span>
                     <span className="font-medium text-foreground">{nomeAssunto}</span>
@@ -1507,6 +1727,22 @@ const ISPFYNovaOS: React.FC = () => {
                                 Nenhum login PPPoE retornado
                               </p>
                             )}
+                            <div className="pt-1 border-t border-border/50 flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground shrink-0">
+                                VLAN
+                              </span>
+                              <div className="flex items-center gap-1 flex-1 max-w-[160px]">
+                                {carregandoVlan && !vlanCliente && (
+                                  <Loader2 className="w-3 h-3 animate-spin text-sky-500 shrink-0" />
+                                )}
+                                <Input
+                                  value={vlanCliente}
+                                  onChange={(e) => setVlanCliente(e.target.value)}
+                                  placeholder={carregandoVlan ? 'Buscando...' : 'Ex: 110'}
+                                  className="h-6 text-[11px] font-mono bg-background px-2 rounded-md"
+                                />
+                              </div>
+                            </div>
                           </div>
                         </div>
 

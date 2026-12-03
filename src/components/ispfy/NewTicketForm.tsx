@@ -20,8 +20,13 @@ import {
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { ispfyService } from '@/services/ispfy/ispfyService';
+import { useAuth } from '@/contexts/AuthContext';
+import {
+  getBrazilDateTimeFormatted,
+  resolveOsOperatorName,
+} from '@/services/dailyOSService';
 import { toast } from 'sonner';
-import { Loader2, PlusCircle } from 'lucide-react';
+import { Clock, Loader2, PlusCircle, User } from 'lucide-react';
 
 interface NewTicketFormProps {
   idCliente: string;
@@ -40,6 +45,14 @@ export const NewTicketForm: React.FC<NewTicketFormProps> = ({
   const [loadingSubjects, setLoadingSubjects] = useState(false);
 
   // Form State
+  const { user, userData, panelProfile } = useAuth();
+  const nomeOperador = resolveOsOperatorName({
+    panelName: panelProfile?.name,
+    userDataDisplayName: userData?.displayName,
+    userDataName: userData?.name,
+    userDisplayName: user?.displayName,
+    userEmail: user?.email,
+  });
   const [selectedSubject, setSelectedSubject] = useState('');
   const [priority, setPriority] = useState('N'); // N = Normal
   const [message, setMessage] = useState('');
@@ -72,11 +85,12 @@ export const NewTicketForm: React.FC<NewTicketFormProps> = ({
 
     setLoading(true);
     try {
+      const carimbo = `Aberta por: ${nomeOperador} em ${getBrazilDateTimeFormatted()}`;
       const result = await ispfyService.createTicket({
         id_cliente: idCliente,
         id_assunto: selectedSubject,
         prioridade: priority,
-        mensagem: message
+        mensagem: `${message.trim()}\n${carimbo}`,
       });
 
       if (result.success) {
@@ -110,6 +124,16 @@ export const NewTicketForm: React.FC<NewTicketFormProps> = ({
           <DialogDescription>
             Crie um novo ticket de suporte para este cliente.
           </DialogDescription>
+          <div className="flex items-center gap-2 pt-1 text-[11px] text-muted-foreground">
+            <span className="inline-flex items-center gap-1 rounded-md bg-secondary px-2 py-0.5 font-medium text-foreground">
+              <User className="w-3 h-3 text-emerald-500" />
+              {nomeOperador}
+            </span>
+            <span className="inline-flex items-center gap-1 font-mono">
+              <Clock className="w-3 h-3" />
+              {getBrazilDateTimeFormatted()}
+            </span>
+          </div>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="grid gap-4 py-4">
           <div className="grid grid-cols-4 items-center gap-4">
