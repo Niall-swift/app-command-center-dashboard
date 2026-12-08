@@ -3,6 +3,7 @@ import { format } from 'date-fns';
 import { Bot, Users } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
+import { getChatTagMeta, normalizeChatTags } from '@/config/chatTags';
 import type { Client } from '@/types/dashboard';
 
 interface ChatConversationItemProps {
@@ -105,26 +106,44 @@ const ChatConversationItemInner: React.FC<ChatConversationItemProps> = ({
           >
             {client.lastMessage}
           </p>
-          {client.tags && client.tags.length > 0 && (
-            <div className="flex gap-1 mt-1.5">
-              {client.tags.map((tagId) => (
-                <div
-                  key={tagId}
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    tagId === 'suporte'
-                      ? 'bg-blue-400'
-                      : tagId === 'financeiro'
-                      ? 'bg-amber-400'
-                      : tagId === 'vendas'
-                      ? 'bg-emerald-400'
-                      : tagId === 'urgente'
-                      ? 'bg-rose-500'
-                      : 'bg-muted-foreground'
-                  }`}
-                />
-              ))}
-            </div>
-          )}
+          {(() => {
+            const normalizedTags = normalizeChatTags(client.tags);
+            if (normalizedTags.length === 0) return null;
+            const visibleTags = normalizedTags.slice(0, 3);
+            const extraCount = normalizedTags.length - visibleTags.length;
+            return (
+              <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                {visibleTags.map((tagId) => {
+                  const meta = getChatTagMeta(tagId);
+                  if (!meta) {
+                    return (
+                      <span
+                        key={tagId}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full text-[9px] font-semibold border bg-muted/60 text-muted-foreground border-border"
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full bg-muted-foreground" />
+                        {tagId}
+                      </span>
+                    );
+                  }
+                  return (
+                    <span
+                      key={tagId}
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full text-[9px] font-semibold border leading-tight ${meta.badgeClass}`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${meta.dotClass}`} />
+                      {meta.shortLabel}
+                    </span>
+                  );
+                })}
+                {extraCount > 0 && (
+                  <span className="text-[9px] font-semibold text-muted-foreground px-1">
+                    +{extraCount}
+                  </span>
+                )}
+              </div>
+            );
+          })()}
         </div>
 
         {client.unreadCount > 0 && (

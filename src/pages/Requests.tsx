@@ -1,87 +1,125 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { CheckCircle, XCircle, Clock, Filter, MessageCircle, Eye } from 'lucide-react';
+import { CheckCircle, XCircle, Clock, Filter, MessageCircle, Eye, Loader2, Inbox } from 'lucide-react';
+import { collection, doc, onSnapshot, serverTimestamp, updateDoc } from 'firebase/firestore';
+import { db } from '@/config/firebase';
+import { toast } from 'sonner';
 import UserDetailsModal from '@/components/UserDetailsModal';
 import ISPFYPreRegistrationForm from '@/components/ISPFYPreRegistrationForm';
 import type { Request } from '@/types/dashboard';
 
-export default function Requests() {
-  const [requests, setRequests] = useState<Request[]>([
-    {
-      id: '1',
-      title: 'Solicitação de nova funcionalidade',
-      description: 'Gostaria de solicitar a implementação de notificações push no aplicativo',
-      status: 'pending',
-      user: 'João Silva',
-      createdAt: new Date(Date.now() - 86400000),
-      priority: 'high',
-      userDetails: {
-        name: 'João Silva',
-        email: 'joao.silva@email.com',
-        phone: '(11) 99999-9999',
-        cpf: '123.456.789-00',
-        cep: '01234-567',
-        address: 'Rua das Flores, 123',
-        city: 'São Paulo',
-        state: 'SP'
-      }
-    },
-    {
-      id: '2',
-      title: 'Relatório de bug',
-      description: 'O botão de login não está funcionando no iOS',
-      status: 'approved',
-      user: 'Maria Santos',
-      createdAt: new Date(Date.now() - 172800000),
-      priority: 'medium',
-      userDetails: {
-        name: 'Maria Santos',
-        email: 'maria.santos@email.com',
-        phone: '(21) 88888-8888',
-        cpf: '987.654.321-00',
-        cep: '20000-000',
-        address: 'Av. Copacabana, 456',
-        city: 'Rio de Janeiro',
-        state: 'RJ'
-      }
-    },
-    {
-      id: '3',
-      title: 'Solicitação de suporte',
-      description: 'Preciso de ajuda para configurar minha conta',
-      status: 'rejected',
-      user: 'Pedro Costa',
-      createdAt: new Date(Date.now() - 259200000),
-      priority: 'low',
-      userDetails: {
-        name: 'Pedro Costa',
-        email: 'pedro.costa@email.com',
-        phone: '(31) 77777-7777',
-        cpf: '456.789.123-00',
-        cep: '30000-000',
-        address: 'Rua Minas Gerais, 789',
-        city: 'Belo Horizonte',
-        state: 'MG'
-      }
-    }
-  ]);
+function parseFirestoreDate(raw: any): Date {
+  if (!raw) return new Date();
+  if (typeof raw?.toDate === 'function') return raw.toDate();
+  if (typeof raw?.seconds === 'number') return new Date(raw.seconds * 1000);
+  const parsed = new Date(raw);
+  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+}
 
+export default function Requests() {
+  const [requests, setRequests] = useState<Request[]>([]);
+  const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [selectedUser, setSelectedUser] = useState<Request | null>(null);
 
-  const handleStatusChange = (requestId: string, newStatus: 'approved' | 'rejected') => {
-    setRequests(requests.map(req => 
-      req.id === requestId ? { ...req, status: newStatus } : req
-    ));
+  useEffect(() => {
+    const unsub = onSnapshot(
+      collection(db, 'registrations'),
+      (snapshot) => {
+        const mapped: Request[] = snapshot.docs
+          .map((docSnap) => {
+            const data = docSnap.data() || {};
+            const rawStatus = String(data.status || 'pending').toLowerCase();
+            const status: Request['status'] =
+              rawStatus === 'approved' || rawStatus === 'aprovado'
+                ? 'approved'
+                : rawStatus === 'rejected' || rawStatus === 'rejeitado'
+                  ? 'rejected'
+                  : 'pending';
+
+            const planLabel = String(data.plano || data.plan || '').trim();
+            const fullName = String(data.nome || data.name || data.user || 'Cliente via App').trim();
+            const fullAddress = [data.endereco, data.numero, data.complemento]
+              .map((v) => String(v || '').trim())
+              .filter(Boolean)
+              .join(', ');
+
+            const summaryParts = [
+              planLabel ? `Plano solicitado: ${planLabel}` : null,
+              data.vencimento ? `Vencimento: dia ${data.vencimento}` : null,
+              data.bairro ? `Bairro: ${data.bairro}` : null,
+              data.wifiName ? `Wi-Fi desejado: ${data.wifiName}` : null,
+            ].filter(Boolean);
+
+            return {
+              id: docSnap.id,
+              title: String(
+                data.title ||
+                  (planLabel ? `Assinatura via App: ${planLabel}` : 'Solicitação via App')
+              ),
+              description:
+                String(data.description || '').trim() ||
+                summaryParts.join(' • ') ||
+                'Nova solicitação enviada pelo formulário do aplicativo.',
+              status,
+              user: fullName,
+              createdAt: parseFirestoreDate(data.timestamp || data.createdAt),
+              priority:
+                data.priority === 'low' || data.priority === 'medium' ? data.priority : 'high',
+              userDetails: {
+                name: fullName,
+                email: String(data.email || ''),
+                phone: String(data.telefone || data.phone || ''),
+                cpf: String(data.cpf || ''),
+                cep: String(data.cep || ''),
+                address: fullAddress,
+                bairro: String(data.bairro || ''),
+                city: String(data.cidade || data.city || ''),
+                state: String(data.estado || data.state || ''),
+              },
+            };
+          })
+          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+        setRequests(mapped);
+        setLoading(false);
+      },
+      (err) => {
+        console.error('Erro ao carregar solicitações:', err);
+        setLoading(false);
+        toast.error('Não foi possível carregar as solicitações.');
+      }
+    );
+
+    return () => unsub();
+  }, []);
+
+  const handleStatusChange = async (requestId: string, newStatus: 'approved' | 'rejected') => {
+    try {
+      await updateDoc(doc(db, 'registrations', requestId), {
+        status: newStatus,
+        updatedAt: serverTimestamp(),
+      });
+      toast.success(
+        newStatus === 'approved' ? 'Solicitação aprovada!' : 'Solicitação rejeitada!'
+      );
+    } catch (error) {
+      console.error('Erro ao atualizar status da solicitação:', error);
+      toast.error('Erro ao atualizar status da solicitação.');
+    }
   };
 
   const handleWhatsAppClick = (phone: string) => {
-    const phoneNumber = phone.replace(/\D/g, '');
-    const whatsappUrl = `https://wa.me/55${phoneNumber}`;
-    window.open(whatsappUrl, '_blank');
+    const digits = phone.replace(/\D/g, '');
+    if (!digits) {
+      toast.error('Telefone não informado nesta solicitação.');
+      return;
+    }
+    const finalDigits = digits.startsWith('55') || digits.length > 11 ? digits : `55${digits}`;
+    window.open(`https://wa.me/${finalDigits}`, '_blank');
   };
 
   const filteredRequests = requests.filter(req => 
@@ -145,7 +183,22 @@ export default function Requests() {
       </div>
 
       <div className="grid gap-6">
-        {filteredRequests.map((request) => (
+        {loading ? (
+          <Card className="bg-card border-border">
+            <CardContent className="flex items-center justify-center py-12 text-muted-foreground gap-2">
+              <Loader2 className="w-5 h-5 animate-spin" />
+              Carregando solicitações do aplicativo...
+            </CardContent>
+          </Card>
+        ) : filteredRequests.length === 0 ? (
+          <Card className="bg-card border-border">
+            <CardContent className="flex flex-col items-center justify-center py-12 text-muted-foreground gap-2">
+              <Inbox className="w-8 h-8 opacity-60" />
+              <p className="text-sm font-medium">Nenhuma solicitação encontrada.</p>
+            </CardContent>
+          </Card>
+        ) : (
+          filteredRequests.map((request) => (
           <Card key={request.id} className="bg-card border-border shadow-sm hover:shadow-md transition-all text-card-foreground">
             <CardHeader>
               <div className="flex items-start justify-between">
@@ -232,7 +285,8 @@ export default function Requests() {
               </div>
             </CardContent>
           </Card>
-        ))}
+        ))
+        )}
       </div>
 
       {selectedUser && (

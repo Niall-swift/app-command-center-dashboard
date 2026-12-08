@@ -534,6 +534,11 @@ export const sendChatNotification = functions.firestore
 
     console.log(`💬 Analisando mensagem para ${userId}:`, JSON.stringify(messageData));
 
+    // Notas internas da equipe ou mensagens apagadas nunca devem disparar push ao cliente
+    if (messageData.isPrivate === true || messageData.deletedForEveryone === true) {
+      return null;
+    }
+
     // Notificar se for Admin ou se for a IA (ARIA)
     const isFromStaff = messageData.isAdmin || messageData.isAI || messageData.user === "Suporte AVL";
 
@@ -543,15 +548,31 @@ export const sendChatNotification = functions.firestore
     }
 
     try {
-      const userDoc = await admin.firestore().collection("users").doc(userId).get();
-      const userData = userDoc.data();
+      let token: string | null = null;
+      const directUserDoc = await admin.firestore().collection("users").doc(userId).get();
+      if (directUserDoc.exists && directUserDoc.data()?.fcmToken) {
+        token = directUserDoc.data()?.fcmToken;
+      }
 
-      if (!userDoc.exists || !userData?.fcmToken) {
+      if (!token) {
+        const chatSnap = await admin.firestore().collection("chat").doc(userId).get();
+        const chatMeta = chatSnap.exists ? chatSnap.data() : null;
+        const candidateDocIds = [chatMeta?.ispfy_id, chatMeta?.cpf]
+          .map((v) => String(v || "").replace(/\D/g, ""))
+          .filter(Boolean);
+        for (const candidateId of candidateDocIds) {
+          const altSnap = await admin.firestore().collection("users").doc(candidateId).get();
+          if (altSnap.exists && altSnap.data()?.fcmToken) {
+            token = altSnap.data()?.fcmToken;
+            break;
+          }
+        }
+      }
+
+      if (!token) {
         console.log(`⚠️ Usuário ${userId} não encontrado ou sem Token FCM`);
         return null;
       }
-
-      const token = userData.fcmToken;
       const title = messageData.isAI ? "🤖 Assistente ARIA" : "👤 Suporte AVL";
       const body = messageData.content ?
         (messageData.content.length > 100 ? messageData.content.substring(0, 100) + "..." : messageData.content) :
@@ -656,7 +677,29 @@ export const onDashboardMessageSent = functions
       }
 
       let zapiResp: any = null;
-      const replyToZapiId = String(messageData.replyTo?.zapiMessageId || "").trim() || null;
+      let replyToZapiId = String(messageData.replyTo?.zapiMessageId || "").trim() || null;
+      if (!replyToZapiId && messageData.replyTo?.id) {
+        const quotedDocSnap = await db
+          .collection("chat")
+          .doc(chatId)
+          .collection("mensagens")
+          .doc(String(messageData.replyTo.id))
+          .get()
+          .catch(() => null);
+        if (quotedDocSnap?.exists) {
+          const qData = quotedDocSnap.data() || {};
+          replyToZapiId =
+            String(qData.zapiMessageId || qData.zapiZaapId || "").trim() || null;
+        }
+      }
+
+      const mentionedList = Array.isArray(messageData.mentioned)
+        ? messageData.mentioned
+            .map((v: unknown) => String(v || "").replace(/\D/g, ""))
+            .filter(Boolean)
+        : undefined;
+      const mentionAllFlag = Boolean(messageData.mentionAll);
+
       if (messageData.mediaUrl) {
         zapiResp = await waService.sendMediaMessage(
           targetRecipient,
@@ -670,7 +713,15 @@ export const onDashboardMessageSent = functions
           }
         );
       } else {
-        zapiResp = await waService.sendTextMessage(targetRecipient, messageData.content, replyToZapiId);
+        zapiResp = await waService.sendTextMessage(
+          targetRecipient,
+          messageData.content,
+          replyToZapiId,
+          {
+            ...(mentionedList && mentionedList.length > 0 ? { mentioned: mentionedList } : {}),
+            ...(mentionAllFlag ? { mentionAll: true } : {}),
+          }
+        );
       }
 
       const zapiMsgId = String(zapiResp?.messageId || zapiResp?.id || "").trim() || null;
@@ -1175,6 +1226,11 @@ export const whatsappWebhook = functions.runWith({
           rawParticipantPhone ||
           "Membro";
       const groupPhoto = String(messageData.photo || "").trim() || null;
+      const groupReplyTo = await extractWebhookReplyTo(
+        messageData,
+        canonicalGroupId,
+        participantLabel
+      );
 
       await logMessageToDashboard(
         canonicalGroupId,
@@ -1194,6 +1250,7 @@ export const whatsappWebhook = functions.runWith({
           avatarUrl: groupPhoto,
           userLabel: participantLabel,
           clearUnread: fromMe && !fromApi,
+          replyTo: groupReplyTo,
           isGroup: true,
           senderPhone: rawParticipantPhone || null,
           lastMessagePrefix: !fromMe && participantLabel ? `${participantLabel}: ` : undefined,
@@ -1337,31 +1394,11 @@ export const whatsappWebhook = functions.runWith({
       }
 
       // Preserva contexto de resposta/citação feita pelo celular quando Z-API informar referenceMessageId
-      let replyToPayload: Record<string, unknown> | null = null;
-      const quotedZapiId = String(
-        messageData.referenceMessageId || messageData.quotedMessageId || ""
-      ).trim();
-      if (quotedZapiId) {
-        const quotedSnap = await db
-          .collection("chat")
-          .doc(cleanPhone)
-          .collection("mensagens")
-          .where("zapiMessageId", "==", quotedZapiId)
-          .limit(1)
-          .get()
-          .catch(() => null);
-        if (quotedSnap && !quotedSnap.empty) {
-          const qDoc = quotedSnap.docs[0];
-          const qData = qDoc.data();
-          replyToPayload = {
-            id: qDoc.id,
-            zapiMessageId: quotedZapiId,
-            user: String(qData.user || (qData.isAdmin ? "Atendente" : contactChatName || "Cliente")),
-            content: String(qData.content || "📎 Mídia").slice(0, 140),
-            fromMe: Boolean(qData.isAdmin),
-          };
-        }
-      }
+      const replyToPayload = await extractWebhookReplyTo(
+        messageData,
+        cleanPhone,
+        contactChatName || resolvedTarget.resolvedName || "Cliente"
+      );
 
       const resolvedDeviceContactName =
         contactChatName ||
@@ -1450,6 +1487,7 @@ export const whatsappWebhook = functions.runWith({
 
     const clienteDisplayName = cliente?.razao || cliente?.nome_razao || cliente?.nome || senderName;
     const firstName = clienteDisplayName.split(" ")[0];
+    const incomingReplyTo = await extractWebhookReplyTo(messageData, cleanPhone, firstName);
 
     // --- LOG PARA DASHBOARD ---
     await logMessageToDashboard(
@@ -1466,7 +1504,9 @@ export const whatsappWebhook = functions.runWith({
         mimeType: mimeType || null,
         duration: mediaDuration,
         zapiMessageId: incomingMsgId || null,
+        zapiZaapId: incomingZaapId || null,
         avatarUrl: senderPhoto,
+        replyTo: incomingReplyTo,
         chatLid: incomingChatLid || null,
         phoneValue: phoneToPersist,
       }
@@ -1609,8 +1649,18 @@ export const whatsappWebhook = functions.runWith({
         });
 
         if (josueReply && josueReply.trim()) {
-          await waService.sendTextMessage(from, josueReply);
-          await logMessageToDashboard(cleanPhone, josueReply, true, "josue_ai");
+          const josueSentResp = await waService.sendTextMessage(from, josueReply);
+          await logMessageToDashboard(
+            cleanPhone,
+            josueReply,
+            true,
+            "josue_ai",
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            extractZapiIds(josueSentResp)
+          );
           res.status(200).send("OK");
           return;
         }
@@ -1664,14 +1714,34 @@ export const whatsappWebhook = functions.runWith({
         const replyUrgent =
           `Poxa, lamentamos muito que ainda esteja enfrentando dificuldade! 🙏\n\n` +
           `Já marcamos seu atendimento como *PRIORIDADE MÁXIMA* e um técnico/atendente da *AVL Telecom* vai falar com você agora mesmo.`;
-        await waService.sendTextMessage(from, replyUrgent);
-        await logMessageToDashboard(cleanPhone, replyUrgent, true, "system", senderName);
+        const urgentResp = await waService.sendTextMessage(from, replyUrgent);
+        await logMessageToDashboard(
+          cleanPhone,
+          replyUrgent,
+          true,
+          "system",
+          senderName,
+          undefined,
+          undefined,
+          undefined,
+          extractZapiIds(urgentResp)
+        );
       } else {
         const replyOk =
           `Muito obrigado pela sua avaliação (*${csatLabel}*)! 💙🚀\n\n` +
           `Ficamos muito felizes em saber que tudo está funcionando bem. Conte sempre com a *AVL Telecom*!`;
-        await waService.sendTextMessage(from, replyOk);
-        await logMessageToDashboard(cleanPhone, replyOk, true, "system", senderName);
+        const okResp = await waService.sendTextMessage(from, replyOk);
+        await logMessageToDashboard(
+          cleanPhone,
+          replyOk,
+          true,
+          "system",
+          senderName,
+          undefined,
+          undefined,
+          undefined,
+          extractZapiIds(okResp)
+        );
       }
 
       res.status(200).send("OK");
@@ -2117,6 +2187,132 @@ async function resolveCanonicalChatTarget(params: {
 
   const fallbackLid = chatLid || "unknown";
   return { chatId: fallbackLid, phone: fallbackLid, resolvedName, resolvedAvatar };
+}
+
+function extractZapiIds(resp: any): {
+  zapiMessageId: string | null;
+  zapiZaapId: string | null;
+} {
+  return {
+    zapiMessageId: String(resp?.messageId || resp?.id || "").trim() || null,
+    zapiZaapId: String(resp?.zaapId || "").trim() || null,
+  };
+}
+
+async function extractWebhookReplyTo(
+  messageData: any,
+  chatDocId: string,
+  fallbackSenderName?: string
+): Promise<Record<string, unknown> | null> {
+  const quotedObj =
+    messageData?.quotedMsg ||
+    messageData?.quotedMessage ||
+    messageData?.contextInfo?.quotedMessage ||
+    null;
+
+  const quotedZapiId = String(
+    messageData?.referenceMessageId ||
+      messageData?.quotedMessageId ||
+      messageData?.quotedMsgId ||
+      quotedObj?.messageId ||
+      quotedObj?.stanzaId ||
+      ""
+  ).trim();
+  const quotedZaapId = String(
+    messageData?.referenceZaapId ||
+      messageData?.quotedZaapId ||
+      quotedObj?.zaapId ||
+      ""
+  ).trim();
+
+  const inlineText = String(
+    quotedObj?.text ||
+      quotedObj?.body ||
+      quotedObj?.caption ||
+      quotedObj?.message ||
+      quotedObj?.conversation ||
+      ""
+  ).trim();
+
+  if (!quotedZapiId && !quotedZaapId && !inlineText) {
+    return null;
+  }
+
+  const msgCol = db.collection("chat").doc(chatDocId).collection("mensagens");
+  let foundDoc: admin.firestore.DocumentSnapshot | null = null;
+
+  if (quotedZapiId) {
+    const byMsgId = await msgCol
+      .where("zapiMessageId", "==", quotedZapiId)
+      .limit(1)
+      .get()
+      .catch(() => null);
+    if (byMsgId && !byMsgId.empty) {
+      foundDoc = byMsgId.docs[0];
+    }
+  }
+
+  if (!foundDoc && (quotedZaapId || quotedZapiId)) {
+    const targetZaap = quotedZaapId || quotedZapiId;
+    const byZaapId = await msgCol
+      .where("zapiZaapId", "==", targetZaap)
+      .limit(1)
+      .get()
+      .catch(() => null);
+    if (byZaapId && !byZaapId.empty) {
+      foundDoc = byZaapId.docs[0];
+    }
+  }
+
+  if (!foundDoc && (quotedZapiId || quotedZaapId)) {
+    for (const rawId of [quotedZapiId, quotedZaapId].filter(Boolean)) {
+      const idxKey = sanitizeIndexKey(rawId);
+      if (!idxKey) continue;
+      const idxSnap = await db
+        .collection("zapi_message_index")
+        .doc(idxKey)
+        .get()
+        .catch(() => null);
+      if (idxSnap?.exists) {
+        const idxData = idxSnap.data() || {};
+        const colPath = String(idxData.collectionPath || "");
+        const docId = String(idxData.docId || "");
+        if (colPath && docId) {
+          const refSnap = await db.collection(colPath).doc(docId).get().catch(() => null);
+          if (refSnap?.exists) {
+            foundDoc = refSnap;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  if (foundDoc?.exists) {
+    const qData = foundDoc.data() || {};
+    return {
+      id: foundDoc.id,
+      zapiMessageId: String(qData.zapiMessageId || qData.zapiZaapId || quotedZapiId || quotedZaapId || ""),
+      user: String(qData.user || (qData.isAdmin ? "Atendente" : fallbackSenderName || "Cliente")),
+      content: String(qData.content || "📎 Mídia").slice(0, 140),
+      fromMe: Boolean(qData.isAdmin),
+    };
+  }
+
+  const inlineSender = String(
+    quotedObj?.senderName ||
+      quotedObj?.participantName ||
+      quotedObj?.pushName ||
+      (quotedObj?.fromMe ? "Atendente" : fallbackSenderName || "Cliente")
+  ).trim();
+
+  return {
+    id: quotedZapiId || quotedZaapId || `quoted_${Date.now()}`,
+    zapiMessageId: quotedZapiId || quotedZaapId || null,
+    user: inlineSender || "Mensagem",
+    content: (inlineText || "Mensagem respondida").slice(0, 140),
+    fromMe: Boolean(quotedObj?.fromMe),
+  };
 }
 
 async function logMessageToDashboard(
@@ -3045,7 +3241,8 @@ export {
   ixcFetchClient,
   ispfyAuthSubscriber,
   spinPreMixRoulette,
-  createCustomToken
+  createCustomToken,
+  issueClientAuthToken
 } from "./apiProxy";
 
 export * from "./ispfyPaymentMonitor";
@@ -3057,7 +3254,7 @@ export * from "./panelUsers";
 export * from "./ispfyOutageMonitor";
 export * from "./zapiSuite";
 export { smartOltProxy, smartOltWebhook } from "./smartOltProxy";
-export { aiGenerateCopy, aiChatJosue } from "./aiProxy";
+export { aiGenerateCopy, aiChatJosue, geminiGenerateProxy } from "./aiProxy";
 
 /**
  * 🧹 Limpeza automática diária (03:30 BRT) para manter o consumo do Firebase no mínimo:
@@ -3124,4 +3321,190 @@ export const cleanupOldChatMediaCron = functions
       `🧹 [cleanupOldChatMediaCron] Concluído: ${deletedStorageFiles} mídias (>30d) e ${deletedIndexDocs} índices (>7d) removidos.`
     );
     return null;
+  });
+
+/**
+ * 📋 Endpoint público (sem necessidade de login) para carregar e enviar formulários
+ * interativos enviados pelo atendente no WhatsApp (`/formulario/:id`).
+ */
+export const publicChatForm = functions
+  .runWith({ memory: "256MB", timeoutSeconds: 30 })
+  .https.onRequest(async (req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+
+    if (req.method === "OPTIONS") {
+      res.status(200).end();
+      return;
+    }
+
+    try {
+      if (req.method === "GET") {
+        const formId = String(req.query.id || "").trim();
+        if (!formId || !/^[a-zA-Z0-9_-]{6,64}$/.test(formId)) {
+          res.status(400).json({ ok: false, error: "Identificador de formulário inválido." });
+          return;
+        }
+        const snap = await db.collection("chat_form_invites").doc(formId).get();
+        if (!snap.exists) {
+          res.status(404).json({ ok: false, error: "Formulário não encontrado." });
+          return;
+        }
+        const data = snap.data() || {};
+        if (typeof data.expiresAtMs === "number" && Date.now() > data.expiresAtMs) {
+          res.status(410).json({ ok: false, error: "Este link de formulário expirou." });
+          return;
+        }
+        res.status(200).json({
+          ok: true,
+          form: {
+            token: formId,
+            templateKey: String(data.templateKey || "personalizado"),
+            title: String(data.title || "Formulário AVL Telecom"),
+            description: String(data.description || ""),
+            clientName: String(data.clientName || ""),
+            status: String(data.status || "pending"),
+            fields: Array.isArray(data.fields) ? data.fields : [],
+          },
+        });
+        return;
+      }
+
+      if (req.method === "POST") {
+        const body = (req.body && typeof req.body === "object" ? req.body : {}) as {
+          id?: unknown;
+          answers?: Record<string, unknown>;
+        };
+        const formId = String(body.id || "").trim();
+        if (!formId || !/^[a-zA-Z0-9_-]{6,64}$/.test(formId)) {
+          res.status(400).json({ ok: false, error: "Identificador de formulário inválido." });
+          return;
+        }
+
+        const inviteRef = db.collection("chat_form_invites").doc(formId);
+        const inviteSnap = await inviteRef.get();
+        if (!inviteSnap.exists) {
+          res.status(404).json({ ok: false, error: "Formulário não encontrado." });
+          return;
+        }
+
+        const inviteData = inviteSnap.data() || {};
+        if (inviteData.status === "submitted") {
+          res.status(200).json({ ok: true, alreadySubmitted: true });
+          return;
+        }
+        if (typeof inviteData.expiresAtMs === "number" && Date.now() > inviteData.expiresAtMs) {
+          res.status(410).json({ ok: false, error: "Este formulário expirou." });
+          return;
+        }
+
+        const rawAnswers =
+          body.answers && typeof body.answers === "object" ? body.answers : {};
+        const fields: Array<{ key: string; label: string; required?: boolean }> = Array.isArray(
+          inviteData.fields
+        )
+          ? inviteData.fields
+          : [];
+
+        const cleanAnswers: Record<string, string> = {};
+        const summaryLines: string[] = [];
+
+        for (const f of fields) {
+          const val = String(rawAnswers[f.key] ?? "").trim().slice(0, 1000);
+          if (f.required && !val) {
+            res.status(400).json({
+              ok: false,
+              error: `Campo obrigatório não preenchido: ${f.label}`,
+            });
+            return;
+          }
+          if (val) {
+            cleanAnswers[f.key] = val;
+            summaryLines.push(`*${f.label}:* ${val}`);
+          }
+        }
+
+        if (summaryLines.length === 0) {
+          res.status(400).json({ ok: false, error: "Preencha ao menos um campo antes de enviar." });
+          return;
+        }
+
+        const chatId = String(inviteData.chatId || "").trim();
+        const formTitle = String(inviteData.title || "Formulário WhatsApp");
+        const senderDisplay =
+          cleanAnswers.nome || String(inviteData.clientName || "Cliente").trim() || "Cliente";
+
+        await inviteRef.set(
+          {
+            status: "submitted",
+            answers: cleanAnswers,
+            submittedAt: admin.firestore.FieldValue.serverTimestamp(),
+            submittedAtMs: Date.now(),
+          },
+          { merge: true }
+        );
+
+        const formattedSummary = [
+          `✅ *Formulário Preenchido: ${formTitle}*`,
+          "",
+          ...summaryLines,
+        ].join("\n");
+
+        if (chatId) {
+          const chatRef = db.collection("chat").doc(chatId);
+          await chatRef.collection("mensagens").add({
+            user: senderDisplay,
+            content: formattedSummary,
+            timestamp: admin.firestore.FieldValue.serverTimestamp(),
+            isAdmin: false,
+            source: "whatsapp",
+            zapiMessageId: null,
+          });
+
+          const chatPatch: Record<string, unknown> = {
+            lastMessage: `📋 Formulário recebido: ${senderDisplay}`,
+            lastMessageTime: admin.firestore.FieldValue.serverTimestamp(),
+            unreadCount: admin.firestore.FieldValue.increment(1),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          };
+
+          const autoTag = String(inviteData.autoTag || "").trim();
+          if (autoTag) {
+            chatPatch.tags = admin.firestore.FieldValue.arrayUnion(autoTag);
+          }
+          await chatRef.set(chatPatch, { merge: true });
+        }
+
+        if (inviteData.templateKey === "instalacao") {
+          await db
+            .collection("registrations")
+            .add({
+              name: senderDisplay,
+              cpf: cleanAnswers.cpfCnpj || "",
+              phone: cleanAnswers.telefone || chatId,
+              cep: cleanAnswers.cep || "",
+              address: [cleanAnswers.rua, cleanAnswers.numero].filter(Boolean).join(", "),
+              bairro: cleanAnswers.bairro || "",
+              reference: cleanAnswers.referencia || "",
+              plan: cleanAnswers.plano || "",
+              preferredTime: cleanAnswers.melhorHorario || "",
+              notes: cleanAnswers.observacoes || "",
+              chatId,
+              source: "whatsapp_form",
+              status: "pending",
+              createdAt: admin.firestore.FieldValue.serverTimestamp(),
+            })
+            .catch(() => undefined);
+        }
+
+        res.status(200).json({ ok: true });
+        return;
+      }
+
+      res.status(405).json({ ok: false, error: "Método não permitido." });
+    } catch (err: any) {
+      console.error("[publicChatForm] Erro:", err);
+      res.status(500).json({ ok: false, error: "Erro interno ao processar formulário." });
+    }
   });

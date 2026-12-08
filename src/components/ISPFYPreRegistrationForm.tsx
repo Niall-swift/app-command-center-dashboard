@@ -87,7 +87,7 @@ export default function ISPFYPreRegistrationForm({
       telefone: userDetails.phone || '',
       email: userDetails.email || '',
       endereco: userDetails.address || '',
-      bairro: '',
+      bairro: userDetails.bairro || '',
       cep: userDetails.cep || '',
       cidade: userDetails.city || '',
       cidade_id: '',

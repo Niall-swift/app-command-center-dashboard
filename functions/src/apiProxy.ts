@@ -4,21 +4,39 @@ import axios from "axios";
 import { verifyAuth } from "./config/auth";
 import { getIspfyConfig, getIxcConfig, getSmartOltConfig } from "./config/env";
 import { IspfyBackendService, normalizeDigits } from "./ispfyBackendService";
+import {
+  signClientSessionToken,
+  verifyClientSessionToken,
+  verifyOnuAccessGrant,
+} from "./utils/clientSessionToken";
 
 function getIspfyBackend(): IspfyBackendService {
   const { host, token } = getIspfyConfig();
   return new IspfyBackendService(host, token);
 }
 
+function verifyCallableClientAccess(
+  data: any,
+  context: functions.https.CallableContext,
+  onuExternalId: string
+): void {
+  if (context.auth) return;
+  const session = verifyClientSessionToken(data?.clientSessionToken);
+  if (session && verifyOnuAccessGrant(data?.onuGrant, session.clientId, onuExternalId)) {
+    return;
+  }
+  verifyAuth(context);
+}
+
 /**
  * 🚀 Proxy: Reiniciar roteador via SmartOLT
  */
 export const smartOltRebootOnu = functions.https.onCall(async (data, context) => {
-  verifyAuth(context);
-  const { onuExternalId } = data;
+  const { onuExternalId } = data || {};
   if (!onuExternalId) {
     throw new functions.https.HttpsError("invalid-argument", "onuExternalId é obrigatório.");
   }
+  verifyCallableClientAccess(data, context, String(onuExternalId));
 
   const { baseUrl, token } = getSmartOltConfig();
 
@@ -38,11 +56,11 @@ export const smartOltRebootOnu = functions.https.onCall(async (data, context) =>
  * 🚀 Proxy: Obter detalhes do Wi-Fi via SmartOLT
  */
 export const smartOltGetWifiDetails = functions.https.onCall(async (data, context) => {
-  verifyAuth(context);
-  const { onuExternalId } = data;
+  const { onuExternalId } = data || {};
   if (!onuExternalId) {
     throw new functions.https.HttpsError("invalid-argument", "onuExternalId é obrigatório.");
   }
+  verifyCallableClientAccess(data, context, String(onuExternalId));
 
   const { baseUrl, token } = getSmartOltConfig();
 
@@ -52,11 +70,11 @@ export const smartOltGetWifiDetails = functions.https.onCall(async (data, contex
       headers: { "X-Token": token }
     });
 
-    const statusData = response.data;
+    const statusData = response.data?.response ?? response.data;
     return {
       success: true,
-      ssid: statusData?.wifi_ssid || "",
-      password: statusData?.wifi_password || ""
+      ssid: statusData?.wifi_ssid || statusData?.ssid || "",
+      password: statusData?.wifi_password || statusData?.password || ""
     };
   } catch (error: any) {
     console.error("❌ Erro no proxy SmartOLT Get Wifi:", error.message);
@@ -68,14 +86,14 @@ export const smartOltGetWifiDetails = functions.https.onCall(async (data, contex
  * 🚀 Proxy: Alterar SSID/Senha do Wi-Fi via SmartOLT
  */
 export const smartOltSetWifiDetails = functions.https.onCall(async (data, context) => {
-  verifyAuth(context);
-  const { onuExternalId, ssid, password } = data;
+  const { onuExternalId, ssid, password } = data || {};
   if (!onuExternalId || !ssid || !password) {
     throw new functions.https.HttpsError(
       "invalid-argument",
       "onuExternalId, ssid e password são obrigatórios."
     );
   }
+  verifyCallableClientAccess(data, context, String(onuExternalId));
 
   const { baseUrl, token } = getSmartOltConfig();
 
@@ -521,5 +539,78 @@ export const createCustomToken = functions.https.onCall(async (data, context) =>
   } catch (error: any) {
     console.error("❌ Erro ao criar Custom Token:", error.message);
     throw new functions.https.HttpsError("internal", `Erro ao gerar token: ${error.message}`);
+  }
+});
+
+/**
+ * Emite Firebase Custom Token vinculado ao `clientId` (uid) e ao `cpf`
+ * validados no ISPFY para regras por dono (`isClientOwner`) no app mobile.
+ */
+export const issueClientAuthToken = functions.https.onCall(async (data) => {
+  const rawCpf = String(data?.cpf || "").trim();
+  const requestedClientId =
+    data?.clientId !== undefined && data?.clientId !== null && String(data.clientId).trim() !== ""
+      ? String(data.clientId).trim()
+      : undefined;
+
+  const cleanCpf = normalizeDigits(rawCpf);
+  if (cleanCpf.length !== 11 && cleanCpf.length !== 14) {
+    throw new functions.https.HttpsError("invalid-argument", "CPF ou CNPJ inválido.");
+  }
+
+  let cliente: Record<string, any> | null = null;
+  try {
+    const ispfy = getIspfyBackend();
+    cliente = await ispfy.buscarClientePorDocumento(cleanCpf);
+  } catch (error: any) {
+    console.error("❌ [AuthToken] Falha ao consultar ISPFY:", error?.message || error);
+    throw new functions.https.HttpsError("unavailable", "Não foi possível validar o cliente no ISPFY.");
+  }
+
+  if (!cliente || !cliente.id) {
+    throw new functions.https.HttpsError("permission-denied", "Cliente AVL não encontrado para este documento.");
+  }
+
+  const matchedId = String(cliente.id);
+  if (requestedClientId && matchedId !== requestedClientId) {
+    throw new functions.https.HttpsError(
+      "permission-denied",
+      "O clientId informado não corresponde ao CPF/CNPJ autenticado."
+    );
+  }
+
+  const clientSessionToken = signClientSessionToken({
+    uid: matchedId,
+    clientId: matchedId,
+    cpf: cleanCpf,
+  });
+
+  try {
+    const token = await admin.auth().createCustomToken(matchedId, {
+      clientId: matchedId,
+      cpf: cleanCpf,
+      isAVLClient: true,
+    });
+
+    return {
+      token,
+      clientSessionToken,
+      uid: matchedId,
+      clientId: matchedId,
+      cpf: cleanCpf,
+    };
+  } catch (error: any) {
+    console.warn(
+      "⚠️ [AuthToken] Custom Token IAM indisponível; emitindo sessão assinada do cliente AVL:",
+      error?.message || error
+    );
+    return {
+      token: null,
+      clientSessionToken,
+      uid: matchedId,
+      clientId: matchedId,
+      cpf: cleanCpf,
+      customTokenUnavailable: true,
+    };
   }
 });

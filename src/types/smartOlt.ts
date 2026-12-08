@@ -125,10 +125,22 @@ export interface SmartOltClientMatchResult {
   liveChecked: boolean;
 }
 
+export interface SmartOltOnuTypeSpec {
+  id: string;
+  name: string;
+  pon_type: string;
+  capability: string;
+  ethernet_ports: number | null;
+  wifi_ports: number | null;
+  voip_ports: number | null;
+  catv: boolean;
+}
+
 export interface SmartOltOnuDiagnostics {
   onu: SmartOltOnu;
   details: {
     onu_type_name: string;
+    onu_type_spec?: SmartOltOnuTypeSpec | null;
     zone_name: string;
     odb_name: string;
     mode: string;

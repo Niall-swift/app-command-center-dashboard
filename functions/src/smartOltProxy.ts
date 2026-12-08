@@ -4,6 +4,11 @@ import * as crypto from "crypto";
 import axios from "axios";
 import { getSmartOltConfig, getWhapiConfig } from "./config/env";
 import { WhatsAppService } from "./services/whatsappService";
+import {
+  signOnuAccessGrant,
+  verifyClientSessionToken,
+  verifyOnuAccessGrant,
+} from "./utils/clientSessionToken";
 
 // ============================================================================
 // SmartOLT Types (aligned with official OpenAPI spec: smartolt.com/openapi.json)
@@ -125,6 +130,7 @@ const TTL_OLT_HEALTH_MS = 3 * 60 * 1000; // 3 min
 const TTL_ONU_STATUSES_MS = 2 * 60 * 1000; // 2 min
 const TTL_ONU_SIGNALS_MS = 5 * 60 * 1000; // 5 min
 const TTL_ONU_DETAILS_MS = 15 * 60 * 1000; // 15 min (detalhes/VLAN da ONT)
+const TTL_ONU_TYPES_MS = 24 * 60 * 60 * 1000; // 24 h (catálogo de modelos cadastrados na OLT)
 const TTL_UNCONFIGURED_MS = 60 * 1000; // 1 min
 const TTL_GPS_MS = 30 * 60 * 1000; // 30 min (strict SmartOLT rate limit)
 
@@ -312,6 +318,108 @@ function extractOnuVlanSummary(detailsObj: Record<string, unknown> | null): {
     "";
 
   return { primaryVlan, vlans, servicePorts };
+}
+
+export interface NormalizedSmartOltOnuType {
+  id: string;
+  name: string;
+  pon_type: string;
+  capability: string;
+  ethernet_ports: number | null;
+  wifi_ports: number | null;
+  voip_ports: number | null;
+  catv: boolean;
+}
+
+function parseOptionalInt(val: unknown): number | null {
+  if (val === undefined || val === null || String(val).trim() === "") return null;
+  const n = Number(String(val).trim());
+  return Number.isFinite(n) ? n : null;
+}
+
+function normalizeOnuTypeSpec(raw: unknown): NormalizedSmartOltOnuType | null {
+  if (!raw || typeof raw !== "object") return null;
+  const rec = raw as Record<string, unknown>;
+  const name = String(rec.name || rec.onu_type_name || "").trim();
+  const id = String(rec.id || rec.onu_type_id || name).trim();
+  if (!name && !id) return null;
+  const catvRaw = String(rec.catv ?? "").trim().toLowerCase();
+  return {
+    id,
+    name: name || id,
+    pon_type: String(rec.pon_type || "").trim(),
+    capability: String(rec.capability || "").trim(),
+    ethernet_ports: parseOptionalInt(rec.ethernet_ports),
+    wifi_ports: parseOptionalInt(rec.wifi_ports),
+    voip_ports: parseOptionalInt(rec.voip_ports),
+    catv: catvRaw === "1" || catvRaw === "true" || catvRaw === "yes",
+  };
+}
+
+async function getOnuTypesCatalogCached(
+  forceFresh = false
+): Promise<NormalizedSmartOltOnuType[]> {
+  const res = await fetchSmartOltJson<{ status?: boolean; response?: unknown[] }>(
+    "/system/get_onu_types",
+    {
+      cacheKey: "onu_types_normalized",
+      ttlMs: TTL_ONU_TYPES_MS,
+      forceFresh,
+      timeoutMs: 15000,
+    }
+  );
+  const rawList = Array.isArray(res?.response) ? res.response : [];
+  return rawList
+    .map((item) => normalizeOnuTypeSpec(item))
+    .filter((item): item is NormalizedSmartOltOnuType => Boolean(item));
+}
+
+function findMatchingOnuTypeSpec(
+  detailsObj: Record<string, unknown> | null,
+  catalog: NormalizedSmartOltOnuType[]
+): NormalizedSmartOltOnuType | null {
+  if (!detailsObj || catalog.length === 0) return null;
+  const typeId = String(detailsObj.onu_type_id || "").trim();
+  const typeName = normalizeText(detailsObj.onu_type_name || "");
+  if (typeId) {
+    const byId = catalog.find((item) => item.id === typeId);
+    if (byId) return byId;
+  }
+  if (typeName) {
+    const exact = catalog.find((item) => normalizeText(item.name) === typeName);
+    if (exact) return exact;
+    const partial = catalog.find(
+      (item) => normalizeText(item.name).includes(typeName) || typeName.includes(normalizeText(item.name))
+    );
+    if (partial) return partial;
+  }
+  return null;
+}
+
+function buildOnuDetailsPayload(
+  detailsObj: Record<string, unknown> | null,
+  vlanSummary: {
+    primaryVlan: string;
+    vlans: string[];
+    servicePorts: ExtractedServicePort[];
+  },
+  catalog: NormalizedSmartOltOnuType[]
+) {
+  if (!detailsObj) return null;
+  const onuTypeSpec = findMatchingOnuTypeSpec(detailsObj, catalog);
+  return {
+    onu_type_name: String(detailsObj.onu_type_name || ""),
+    onu_type_spec: onuTypeSpec,
+    zone_name: String(detailsObj.zone_name || ""),
+    odb_name: String(detailsObj.odb_name || ""),
+    mode: String(detailsObj.mode || ""),
+    administrative_status: String(detailsObj.administrative_status || ""),
+    authorization_date: String(detailsObj.authorization_date || ""),
+    catv: String(detailsObj.catv || ""),
+    vlan: vlanSummary.primaryVlan,
+    vlans: vlanSummary.vlans,
+    service_ports: vlanSummary.servicePorts,
+  };
 }
 
 async function getOnuDetailsCached(
@@ -534,7 +642,8 @@ function scoreOnuMatch(
   ];
 
   for (const rawLogin of loginCandidates) {
-    const q = normalizeText(rawLogin);
+    const cleanRaw = normalizeText(rawLogin);
+    const q = cleanRaw.includes("@") ? cleanRaw.split("@")[0].trim() : cleanRaw;
     if (q.length < 3) continue;
 
     if (snLower && snLower === q) {
@@ -651,7 +760,7 @@ function setCorsHeaders(res: functions.Response) {
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
   res.setHeader(
     "Access-Control-Allow-Headers",
-    "Authorization, Content-Type, Accept, X-Requested-With"
+    "Authorization, Content-Type, Accept, X-Requested-With, X-AVL-Client-Token, X-AVL-Onu-Grant"
   );
 }
 
@@ -668,9 +777,13 @@ export const smartOltProxy = functions
       return;
     }
 
-    // Requer usuário autenticado no painel AVL (token Firebase Auth)
+    // Requer usuário autenticado no painel AVL (Firebase Auth) ou sessão assinada de cliente (`X-AVL-Client-Token`)
     const decodedUser = await verifyBearerAuth(req);
-    if (!decodedUser) {
+    const rawClientToken = String(req.headers["x-avl-client-token"] || "");
+    const rawOnuGrant = String(req.headers["x-avl-onu-grant"] || "");
+    const clientSession = !decodedUser && rawClientToken ? verifyClientSessionToken(rawClientToken) : null;
+
+    if (!decodedUser && !clientSession) {
       res.status(401).json({
         status: false,
         error: "Autenticação obrigatória para acessar o SmartOLT.",
@@ -679,6 +792,29 @@ export const smartOltProxy = functions
     }
 
     const reqPath = (req.path || "/").replace(/\/+$/, "") || "/";
+
+    const canAccessOnu = (externalId: string): boolean => {
+      if (decodedUser) return true;
+      if (!clientSession || !externalId) return false;
+      return verifyOnuAccessGrant(rawOnuGrant, clientSession.clientId, externalId);
+    };
+
+    if (!decodedUser) {
+      const allowedForClient =
+        (req.method === "GET" &&
+          (reqPath === "/find-client-onu" ||
+            reqPath.startsWith("/onu-vlan/") ||
+            reqPath.startsWith("/onu-diagnostics/") ||
+            reqPath.startsWith("/onu-signal-graph/"))) ||
+        (req.method === "POST" && reqPath.startsWith("/onu-action/reboot/"));
+      if (!allowedForClient) {
+        res.status(403).json({
+          status: false,
+          error: "Rota restrita ao painel administrativo AVL.",
+        });
+        return;
+      }
+    }
 
     try {
       // ------------------------------------------------------------------
@@ -775,6 +911,7 @@ export const smartOltProxy = functions
         const logins = splitList(rawLogins);
         const fullNames = splitList(rawFullNames);
         const legacyQueries = splitList(rawQueries);
+        const includeHistory = req.query.history === "1";
 
         if (!onuId && !sn && logins.length === 0 && fullNames.length === 0 && legacyQueries.length === 0) {
           res.status(200).json({ status: true, onu: null, match_reason: "none", candidates: [] });
@@ -797,29 +934,87 @@ export const smartOltProxy = functions
 
         scored.sort((a, b) => b.score - a.score);
         const top = scored[0]?.onu ? { ...scored[0].onu } : null;
+        let topDetails: Record<string, unknown> | null = null;
+        let onuTypesCatalog: NormalizedSmartOltOnuType[] = [];
+        let topHistory7d: {
+          online_percent: number;
+          interruptions: number;
+          seconds: { online: number; los: number; power_fail: number; offline: number };
+        } | null = null;
+        let topSpeedProfiles: { download: string; upload: string } | null = null;
 
-        // Se solicitado ?live=1 (ou match encontrado), pode atualizar status/sinal direto na OLT
-        if (top && live) {
-          const [liveStatusRes, liveSignalRes] = await Promise.allSettled([
-            fetchSmartOltJson<{
-              status?: boolean;
-              onu_status?: string;
-              last_status_change?: string;
-            }>(`/onu/get_onu_status/${encodeURIComponent(top.unique_external_id)}`, {
-              timeoutMs: 20000,
-            }),
-            fetchSmartOltJson<{
-              status?: boolean;
-              onu_signal?: string;
-              onu_signal_1310?: string;
-              onu_signal_1490?: string;
-              onu_signal_value?: string;
-            }>(`/onu/get_onu_signal/${encodeURIComponent(top.unique_external_id)}`, {
-              timeoutMs: 20000,
-            }),
-          ]);
+        // Busca modelo/modo da ONT (com cache 15min) e catálogo SmartOLT (24h); se ?live=1, atualiza status/sinal direto na OLT
+        if (top) {
+          const now = new Date();
+          const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+          const fmtDate = (d: Date) => d.toISOString().replace("T", " ").slice(0, 19);
 
-          if (liveStatusRes.status === "fulfilled" && liveStatusRes.value?.status) {
+          const [detailsRes, catalogRes, liveStatusRes, liveSignalRes, historyRes, speedRes] =
+            await Promise.allSettled([
+              getOnuDetailsCached(top.unique_external_id, false),
+              getOnuTypesCatalogCached(false),
+              live
+                ? fetchSmartOltJson<{
+                    status?: boolean;
+                    onu_status?: string;
+                    last_status_change?: string;
+                  }>(`/onu/get_onu_status/${encodeURIComponent(top.unique_external_id)}`, {
+                    timeoutMs: 20000,
+                  })
+                : Promise.resolve(null),
+              live
+                ? fetchSmartOltJson<{
+                    status?: boolean;
+                    onu_signal?: string;
+                    onu_signal_1310?: string;
+                    onu_signal_1490?: string;
+                    onu_signal_value?: string;
+                  }>(`/onu/get_onu_signal/${encodeURIComponent(top.unique_external_id)}`, {
+                    timeoutMs: 20000,
+                  })
+                : Promise.resolve(null),
+              includeHistory
+                ? fetchSmartOltJson<{
+                    status?: boolean;
+                    summary?: {
+                      online_percent?: number;
+                      interruptions?: number;
+                      seconds?: {
+                        online?: number;
+                        los?: number;
+                        power_fail?: number;
+                        offline?: number;
+                      };
+                    };
+                  }>(`/onu/get_onu_status_history/${encodeURIComponent(top.unique_external_id)}`, {
+                    params: { from: fmtDate(sevenDaysAgo), to: fmtDate(now) },
+                    timeoutMs: 15000,
+                  })
+                : Promise.resolve(null),
+              includeHistory
+                ? fetchSmartOltJson<{
+                    status?: boolean;
+                    upload_speed_profile_name?: string;
+                    download_speed_profile_name?: string;
+                  }>(`/onu/get_onu_speed_profiles/${encodeURIComponent(top.unique_external_id)}`, {
+                    timeoutMs: 15000,
+                  })
+                : Promise.resolve(null),
+            ]);
+
+          if (catalogRes.status === "fulfilled" && Array.isArray(catalogRes.value)) {
+            onuTypesCatalog = catalogRes.value;
+          }
+
+          if (detailsRes.status === "fulfilled" && detailsRes.value) {
+            topDetails = detailsRes.value;
+            const modelName = String(topDetails.onu_type_name || "").trim();
+            if (modelName) {
+              (top as EnrichedSmartOltOnu & { onu_type?: string }).onu_type = modelName;
+            }
+          }
+
+          if (live && liveStatusRes.status === "fulfilled" && liveStatusRes.value?.status) {
             if (liveStatusRes.value.onu_status) {
               top.raw_status = liveStatusRes.value.onu_status;
               top.status = normalizeOnuStatus(liveStatusRes.value.onu_status);
@@ -828,22 +1023,70 @@ export const smartOltProxy = functions
               top.last_status_change = liveStatusRes.value.last_status_change;
             }
           }
-          if (liveSignalRes.status === "fulfilled" && liveSignalRes.value?.status) {
+          if (live && liveSignalRes.status === "fulfilled" && liveSignalRes.value?.status) {
             top.signal_quality = liveSignalRes.value.onu_signal || top.signal_quality;
             top.signal_1310 = liveSignalRes.value.onu_signal_1310 || top.signal_1310;
             top.signal_1490 = liveSignalRes.value.onu_signal_1490 || top.signal_1490;
             top.rx_power_numeric = pickPrimaryRx(top.signal_1310, top.signal_1490);
             top.olt_rx_power_numeric = parseDbm(top.signal_1310);
           }
+          if (includeHistory && historyRes.status === "fulfilled" && historyRes.value?.summary) {
+            const sum = historyRes.value.summary;
+            topHistory7d = {
+              online_percent: Number(sum.online_percent ?? 0),
+              interruptions: Number(sum.interruptions ?? 0),
+              seconds: {
+                online: Number(sum.seconds?.online ?? 0),
+                los: Number(sum.seconds?.los ?? 0),
+                power_fail: Number(sum.seconds?.power_fail ?? 0),
+                offline: Number(sum.seconds?.offline ?? 0),
+              },
+            };
+          }
+          if (includeHistory && speedRes.status === "fulfilled" && speedRes.value?.status) {
+            topSpeedProfiles = {
+              download: speedRes.value.download_speed_profile_name || "",
+              upload: speedRes.value.upload_speed_profile_name || "",
+            };
+          }
         }
+
+        const topVlanSummary = extractOnuVlanSummary(topDetails);
+        if (top && topVlanSummary.primaryVlan) {
+          (top as EnrichedSmartOltOnu & { vlan?: string; vlans?: string[] }).vlan =
+            topVlanSummary.primaryVlan;
+          (top as EnrichedSmartOltOnu & { vlan?: string; vlans?: string[] }).vlans =
+            topVlanSummary.vlans;
+        }
+
+        const actorClientId = clientSession?.clientId || decodedUser?.uid || "";
+        const clientOnuGrant =
+          top && actorClientId
+            ? signOnuAccessGrant(actorClientId, top.unique_external_id)
+            : undefined;
 
         res.status(200).json({
           status: true,
           onu: top,
+          details: buildOnuDetailsPayload(topDetails, topVlanSummary, onuTypesCatalog),
+          ...(includeHistory ? { history_7d: topHistory7d, speed_profiles: topSpeedProfiles } : {}),
+          ...(clientOnuGrant ? { client_onu_grant: clientOnuGrant } : {}),
           match_score: scored[0]?.score ?? 0,
           match_reason: scored[0]?.reason ?? "none",
-          candidates: scored.slice(0, 6).map((s) => s.onu),
+          candidates: decodedUser ? scored.slice(0, 6).map((s) => s.onu) : [],
           live_checked: Boolean(top && live),
+        });
+        return;
+      }
+
+      // ------------------------------------------------------------------
+      // GET /onu-types -> Catálogo de modelos de ONU cadastrados na SmartOLT
+      // ------------------------------------------------------------------
+      if (req.method === "GET" && reqPath === "/onu-types") {
+        const typesList = await getOnuTypesCatalogCached(req.query.fresh === "1");
+        res.status(200).json({
+          status: true,
+          response: typesList,
         });
         return;
       }
@@ -879,6 +1122,10 @@ export const smartOltProxy = functions
       // ------------------------------------------------------------------
       if (req.method === "GET" && reqPath.startsWith("/onu-vlan/")) {
         const externalId = decodeURIComponent(reqPath.slice("/onu-vlan/".length));
+        if (!canAccessOnu(externalId)) {
+          res.status(403).json({ status: false, error: "Acesso negado a esta ONU." });
+          return;
+        }
         const forceFresh = req.query.fresh === "1";
         const detailsObj = await getOnuDetailsCached(externalId, forceFresh);
         const vlanSummary = extractOnuVlanSummary(detailsObj);
@@ -896,6 +1143,10 @@ export const smartOltProxy = functions
       // ------------------------------------------------------------------
       if (req.method === "GET" && reqPath.startsWith("/onu-diagnostics/")) {
         const externalId = decodeURIComponent(reqPath.slice("/onu-diagnostics/".length));
+        if (!canAccessOnu(externalId)) {
+          res.status(403).json({ status: false, error: "Acesso negado a esta ONU." });
+          return;
+        }
         const live = req.query.live !== "0";
 
         const now = new Date();
@@ -903,7 +1154,7 @@ export const smartOltProxy = functions
         const fmtDate = (d: Date) =>
           d.toISOString().replace("T", " ").slice(0, 19);
 
-        const [indexRes, liveStatusRes, liveSignalRes, historyRes, speedRes, detailsRes] =
+        const [indexRes, liveStatusRes, liveSignalRes, historyRes, speedRes, detailsRes, catalogRes] =
           await Promise.allSettled([
             getEnrichedOnusIndex(false),
             live
@@ -949,6 +1200,7 @@ export const smartOltProxy = functions
               timeoutMs: 15000,
             }),
             getOnuDetailsCached(externalId, live),
+            getOnuTypesCatalogCached(false),
           ]);
 
         const baseOnu =
@@ -1003,6 +1255,10 @@ export const smartOltProxy = functions
 
         const detailsObj =
           detailsRes.status === "fulfilled" ? detailsRes.value : null;
+        const catalogList =
+          catalogRes.status === "fulfilled" && Array.isArray(catalogRes.value)
+            ? catalogRes.value
+            : [];
         const vlanSummary = extractOnuVlanSummary(detailsObj);
         if (vlanSummary.primaryVlan) {
           (onu as EnrichedSmartOltOnu & { vlan?: string; vlans?: string[] }).vlan =
@@ -1014,20 +1270,7 @@ export const smartOltProxy = functions
         res.status(200).json({
           status: true,
           onu,
-          details: detailsObj
-            ? {
-                onu_type_name: String(detailsObj.onu_type_name || ""),
-                zone_name: String(detailsObj.zone_name || ""),
-                odb_name: String(detailsObj.odb_name || ""),
-                mode: String(detailsObj.mode || ""),
-                administrative_status: String(detailsObj.administrative_status || ""),
-                authorization_date: String(detailsObj.authorization_date || ""),
-                catv: String(detailsObj.catv || ""),
-                vlan: vlanSummary.primaryVlan,
-                vlans: vlanSummary.vlans,
-                service_ports: vlanSummary.servicePorts,
-              }
-            : null,
+          details: buildOnuDetailsPayload(detailsObj, vlanSummary, catalogList),
           speed_profiles:
             speedRes.status === "fulfilled" && speedRes.value?.status
               ? {
@@ -1215,6 +1458,10 @@ export const smartOltProxy = functions
       if (req.method === "GET" && reqPath.startsWith("/onu-signal-graph/")) {
         const parts = reqPath.slice("/onu-signal-graph/".length).split("/");
         const externalId = decodeURIComponent(parts[0] || "");
+        if (!canAccessOnu(externalId)) {
+          res.status(403).json({ status: false, error: "Acesso negado a esta ONU." });
+          return;
+        }
         const graphType = ["hourly", "daily", "weekly", "monthly", "yearly"].includes(parts[1] || "")
           ? parts[1]
           : "daily";
@@ -1251,10 +1498,19 @@ export const smartOltProxy = functions
           });
           return;
         }
+        if (!canAccessOnu(externalId)) {
+          res.status(403).json({
+            status: false,
+            error: "Acesso negado a esta ONU.",
+          });
+          return;
+        }
 
         const { baseUrl, token } = getSmartOltConfig();
+        const actorLabel =
+          decodedUser?.email || decodedUser?.uid || `client:${clientSession?.clientId || "unknown"}`;
         console.log(
-          `⚡ [SmartOLT Proxy] Usuário ${decodedUser.email || decodedUser.uid} executando ${action} na ONU ${externalId}`
+          `⚡ [SmartOLT Proxy] Usuário ${actorLabel} executando ${action} na ONU ${externalId}`
         );
 
         const actionRes = await axios.post(

@@ -113,13 +113,32 @@ function highlightSegment(
   );
 }
 
+function resolveMentionDisplay(
+  rawMention: string,
+  mentionLookup?: Record<string, string>
+): string {
+  const handle = rawMention.slice(1);
+  if (/^(all|todos)$/i.test(handle)) {
+    return '@todos';
+  }
+  if (mentionLookup) {
+    if (mentionLookup[handle]) return `@${mentionLookup[handle]}`;
+    const without55 = handle.startsWith('55') && handle.length >= 12 ? handle.slice(2) : handle;
+    const with55 = !handle.startsWith('55') ? `55${handle}` : handle;
+    if (mentionLookup[without55]) return `@${mentionLookup[without55]}`;
+    if (mentionLookup[with55]) return `@${mentionLookup[with55]}`;
+  }
+  return rawMention;
+}
+
 function renderInlineWhatsAppText(
   text: string,
   fromMe: boolean,
-  highlightQuery?: string
+  highlightQuery?: string,
+  mentionLookup?: Record<string, string>
 ): React.ReactNode[] {
   const tokenRegex =
-    /(https?:\/\/[^\s]+|\*[^*\n]+\*|_[^_\n]+_|~[^~\n]+~|`[^`\n]+`)/g;
+    /(https?:\/\/[^\s]+|\*[^*\n]+\*|_[^_\n]+_|~[^~\n]+~|`[^`\n]+`|@(?:all|todos|\d{8,16})\b)/gi;
   const parts: React.ReactNode[] = [];
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -150,6 +169,21 @@ function renderInlineWhatsAppText(
         >
           {token}
         </a>
+      );
+    } else if (token.startsWith('@')) {
+      const label = resolveMentionDisplay(token, mentionLookup);
+      parts.push(
+        <span
+          key={`m-${keyIdx++}`}
+          className={`inline-block px-1 py-0.2 rounded font-semibold ${
+            fromMe
+              ? 'bg-white/20 text-white'
+              : 'bg-primary/15 text-primary'
+          }`}
+          title={token}
+        >
+          {label}
+        </span>
       );
     } else if (token.startsWith('*') && token.endsWith('*')) {
       parts.push(
@@ -198,13 +232,14 @@ function renderInlineWhatsAppText(
 interface ChatMessageContentProps {
   message: Message;
   highlightQuery?: string;
+  mentionLookup?: Record<string, string>;
   onExpandImage: (url: string) => void;
   onRetryMessage?: (message: Message) => void;
   onReactMessage?: (message: Message, emoji: string) => void;
   onReplyMessage?: (message: Message) => void;
   onEditMessage?: (message: Message, newText: string) => Promise<boolean>;
   onDeleteForEveryone?: (message: Message) => Promise<boolean>;
-  onScrollToMessage?: (messageId: string) => void;
+  onScrollToMessage?: (messageId: string, zapiMessageId?: string | null) => void;
 }
 
 /**
@@ -215,6 +250,7 @@ interface ChatMessageContentProps {
 export const ChatMessageContent = React.memo(function ChatMessageContent({
   message,
   highlightQuery,
+  mentionLookup,
   onExpandImage,
   onRetryMessage,
   onReactMessage,
@@ -258,18 +294,19 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
     );
   }
 
+  const hasWhatsappId = Boolean(message.zapiMessageId || message.zapiZaapId);
   const ageMs = Date.now() - message.timestamp.getTime();
   const canEdit =
     Boolean(onEditMessage) &&
     fromMe &&
     !message.mediaUrl &&
     (Boolean(message.isPrivate) ||
-      (Boolean(message.zapiMessageId) && ageMs <= WHATSAPP_EDIT_WINDOW_MS));
+      (hasWhatsappId && ageMs <= WHATSAPP_EDIT_WINDOW_MS));
 
   const canDeleteForEveryone =
     Boolean(onDeleteForEveryone) &&
     fromMe &&
-    (Boolean(message.isPrivate) || Boolean(message.zapiMessageId));
+    (Boolean(message.isPrivate) || hasWhatsappId);
 
   const handleCopyText = () => {
     const textToCopy = captionText.trim() || message.mediaUrl || '';
@@ -429,7 +466,9 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
       {message.replyTo && (
         <button
           type="button"
-          onClick={() => onScrollToMessage?.(message.replyTo!.id)}
+          onClick={() =>
+            onScrollToMessage?.(message.replyTo!.id, message.replyTo!.zapiMessageId)
+          }
           className={`w-full text-left mb-2 px-2.5 py-1.5 rounded-lg border-l-[3px] transition-colors block ${
             fromMe
               ? 'bg-black/15 hover:bg-black/20 border-sky-300 text-primary-foreground/90'
@@ -441,10 +480,10 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
               fromMe ? 'text-sky-200' : 'text-primary'
             }`}
           >
-            {message.replyTo.user}
+            {message.replyTo.user || 'Mensagem'}
           </p>
           <p className="text-[11px] opacity-85 truncate">
-            {message.replyTo.content}
+            {message.replyTo.content || '📎 Mídia'}
           </p>
         </button>
       )}
@@ -586,7 +625,7 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
               )}
               {showCaption && (
                 <p className="text-sm leading-relaxed whitespace-pre-wrap break-words">
-                  {renderInlineWhatsAppText(captionText, fromMe, highlightQuery)}
+                  {renderInlineWhatsAppText(captionText, fromMe, highlightQuery, mentionLookup)}
                 </p>
               )}
             </div>
@@ -622,7 +661,7 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
               </div>
               {showCaption && (
                 <p className="text-sm leading-relaxed whitespace-pre-wrap break-words">
-                  {renderInlineWhatsAppText(captionText, fromMe, highlightQuery)}
+                  {renderInlineWhatsAppText(captionText, fromMe, highlightQuery, mentionLookup)}
                 </p>
               )}
             </div>
@@ -638,7 +677,7 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
               />
               {showCaption && (
                 <p className="text-sm leading-relaxed whitespace-pre-wrap break-words">
-                  {renderInlineWhatsAppText(captionText, fromMe, highlightQuery)}
+                  {renderInlineWhatsAppText(captionText, fromMe, highlightQuery, mentionLookup)}
                 </p>
               )}
             </div>
@@ -709,7 +748,7 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
               </div>
               {docCaptionVisible && (
                 <p className="text-sm leading-relaxed whitespace-pre-wrap break-words">
-                  {renderInlineWhatsAppText(captionText, fromMe, highlightQuery)}
+                  {renderInlineWhatsAppText(captionText, fromMe, highlightQuery, mentionLookup)}
                 </p>
               )}
             </div>
@@ -718,7 +757,7 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
           {/* 5. TEXTO PURO */}
           {(!message.mediaType || !message.mediaUrl) && (
             <p className="text-sm leading-relaxed whitespace-pre-wrap break-words">
-              {renderInlineWhatsAppText(captionText, fromMe, highlightQuery)}
+              {renderInlineWhatsAppText(captionText, fromMe, highlightQuery, mentionLookup)}
             </p>
           )}
         </>

@@ -607,13 +607,36 @@ export const zapiToolActions = functions
         return { success: true };
       }
 
+      if (action === "profile_picture") {
+        const phone = formatZapiPhone(String(data?.phone || ""));
+        if (!phone) return { success: false, picture: null };
+        const resp = await client.get(`/profile-picture?phone=${encodeURIComponent(phone)}`, {
+          timeout: 8000,
+        });
+        const pictureUrl = resp.data?.pictureUrl || resp.data?.link || null;
+        return { success: true, picture: pictureUrl };
+      }
+
       if (action === "send_text") {
         const phone = formatZapiPhone(String(data?.phone || ""));
         const message = String(data?.message || "");
         if (!phone || !message.trim()) {
           throw new functions.https.HttpsError("invalid-argument", "Telefone e mensagem são obrigatórios.");
         }
-        const resp = await client.post("/send-text", { phone, message });
+        const payload: Record<string, unknown> = { phone, message };
+        const messageId = String(data?.messageId || "").trim();
+        if (messageId) payload.messageId = messageId;
+        if (data?.mentionAll === true) {
+          payload.mentionAll = true;
+        } else if (Array.isArray(data?.mentioned) && data.mentioned.length > 0) {
+          const cleaned = Array.from(
+            new Set(
+              data.mentioned.map((m: unknown) => String(m || "").replace(/\D/g, "")).filter(Boolean)
+            )
+          );
+          if (cleaned.length > 0) payload.mentioned = cleaned;
+        }
+        const resp = await client.post("/send-text", payload);
         return {
           success: true,
           sent: true,
@@ -905,6 +928,122 @@ export const zapiToolActions = functions
               lastMessageTime: String(g.lastMessageTime || ""),
               photo: String(g.profileThumbnail || g.photo || g.image || "").trim() || null,
             })),
+        };
+      }
+
+      if (action === "get_group_participants") {
+        const rawGroup = String(data?.phone || "").trim();
+        if (!rawGroup) {
+          throw new functions.https.HttpsError("invalid-argument", "ID do grupo é obrigatório.");
+        }
+        const canonicalGroup = rawGroup.includes("@g.us")
+          ? rawGroup.replace(/@g\.us$/i, "-group")
+          : rawGroup.endsWith("-group")
+          ? rawGroup
+          : `${rawGroup.replace(/\D/g, "")}-group`;
+
+        const candidateIds = Array.from(
+          new Set([
+            canonicalGroup,
+            canonicalGroup.endsWith("-group")
+              ? canonicalGroup.replace(/-group$/i, "@g.us")
+              : canonicalGroup,
+          ])
+        );
+
+        let metadata: any = null;
+        for (const gid of candidateIds) {
+          const lightResp = await client
+            .get(`/light-group-metadata/${encodeURIComponent(gid)}`, { timeout: 7000 })
+            .catch(() => null);
+          if (lightResp?.data && Array.isArray(lightResp.data.participants)) {
+            metadata = lightResp.data;
+            break;
+          }
+          const fullResp = await client
+            .get(`/group-metadata/${encodeURIComponent(gid)}`, { timeout: 8000 })
+            .catch(() => null);
+          if (fullResp?.data && Array.isArray(fullResp.data.participants)) {
+            metadata = fullResp.data;
+            break;
+          }
+        }
+
+        const rawParticipants: any[] = Array.isArray(metadata?.participants)
+          ? metadata.participants
+          : [];
+
+        const knownNames = new Map<string, string>();
+        const firestore = admin.firestore();
+        const recentMsgsSnap = await firestore
+          .collection("chat")
+          .doc(canonicalGroup)
+          .collection("mensagens")
+          .orderBy("timestamp", "desc")
+          .limit(50)
+          .get()
+          .catch(() => null);
+
+        if (recentMsgsSnap) {
+          for (const d of recentMsgsSnap.docs) {
+            const m = d.data() || {};
+            const sPhone = String(m.senderPhone || "").replace(/\D/g, "");
+            const uName = String(m.user || "").trim();
+            if (
+              sPhone &&
+              uName &&
+              uName !== "Membro" &&
+              uName !== "Painel AVL" &&
+              uName !== "WhatsApp (Celular)"
+            ) {
+              if (!knownNames.has(sPhone)) knownNames.set(sPhone, uName);
+            }
+          }
+        }
+
+        const parsed = rawParticipants
+          .map((p: any) => {
+            const digits = String(p?.phone || p?.id || "").replace(/\D/g, "");
+            if (!digits) return null;
+            const inlineName = String(p?.name || p?.short || p?.notify || p?.pushName || "").trim();
+            return {
+              phone: digits,
+              name: inlineName || knownNames.get(digits) || "",
+              isAdmin: Boolean(p?.isAdmin || p?.isSuperAdmin),
+              isSuperAdmin: Boolean(p?.isSuperAdmin),
+            };
+          })
+          .filter(Boolean) as Array<{
+            phone: string;
+            name: string;
+            isAdmin: boolean;
+            isSuperAdmin: boolean;
+          }>;
+
+        const unnamed = parsed.filter((p) => !p.name).slice(0, 15);
+        await Promise.all(
+          unnamed.map(async (member) => {
+            const cResp = await client
+              .get(`/contacts/${encodeURIComponent(member.phone)}`, { timeout: 3500 })
+              .catch(() => null);
+            const resolved = String(
+              cResp?.data?.name || cResp?.data?.short || cResp?.data?.notify || ""
+            ).trim();
+            if (resolved && !/^[\d\s()+-]+$/.test(resolved)) {
+              member.name = resolved;
+            }
+          })
+        );
+
+        return {
+          success: true,
+          subject: String(metadata?.subject || "").trim() || null,
+          participants: parsed.map((p) => ({
+            phone: p.phone,
+            name: p.name || `+${p.phone}`,
+            isAdmin: p.isAdmin,
+            isSuperAdmin: p.isSuperAdmin,
+          })),
         };
       }
 

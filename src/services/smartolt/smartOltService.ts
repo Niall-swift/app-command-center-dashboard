@@ -7,6 +7,7 @@ import type {
   SmartOltOlt,
   SmartOltOnu,
   SmartOltOnuDiagnostics,
+  SmartOltOnuTypeSpec,
   SmartOltOnuVlanResult,
   SmartOltOpticalRadarResponse,
   SmartOltSignal,
@@ -356,6 +357,24 @@ class SmartOltService {
       items: response.data.items || [],
       unconfigured_onus: response.data.unconfigured_onus || [],
     };
+  }
+
+  /**
+   * Lista modelos de ONU cadastrados na SmartOLT (/system/get_onu_types com cache 24h)
+   */
+  async getOnuTypes(fresh = false): Promise<SmartOltOnuTypeSpec[]> {
+    try {
+      const response = await this.client.get<{
+        status: boolean;
+        response?: SmartOltOnuTypeSpec[];
+      }>('/onu-types', {
+        params: fresh ? { fresh: '1' } : undefined,
+      });
+      return Array.isArray(response.data?.response) ? response.data.response : [];
+    } catch (error) {
+      console.error('Erro ao buscar modelos de ONU na SmartOLT:', error);
+      return [];
+    }
   }
 
   /**

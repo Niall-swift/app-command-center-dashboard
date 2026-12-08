@@ -825,6 +825,27 @@ export class WhapiService {
     }
   }
 
+  async getGroupParticipants(
+    groupPhone: string
+  ): Promise<Array<{ phone: string; name: string; isAdmin?: boolean; isSuperAdmin?: boolean }>> {
+    try {
+      const res = await this.callZapiProxy<{
+        participants?: Array<{
+          phone: string;
+          name: string;
+          isAdmin?: boolean;
+          isSuperAdmin?: boolean;
+        }>;
+      }>({
+        action: 'get_group_participants',
+        phone: groupPhone.trim(),
+      });
+      return Array.isArray(res.participants) ? res.participants : [];
+    } catch {
+      return [];
+    }
+  }
+
   async sendGroupMessage(groupPhone: string, messageText: string): Promise<WhapiResponse> {
     return this.sendMessage({
       to: groupPhone.trim(),

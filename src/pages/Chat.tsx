@@ -45,8 +45,18 @@ import NotificationSettings from '@/components/NotificationSettings';
 import DebugPanel from '@/components/DebugPanel';
 import { ChatConversationItem } from '@/components/chat/ChatConversationItem';
 import { ChatMessageBubble } from '@/components/chat/ChatMessageBubble';
-import { ChatComposer, type ChatComposerHandle } from '@/components/chat/ChatComposer';
+import {
+  ChatComposer,
+  type ChatComposerHandle,
+  type GroupMentionCandidate,
+} from '@/components/chat/ChatComposer';
 import { EditIspfyClientModal } from '@/components/chat/EditIspfyClientModal';
+import { WhatsAppFormModal } from '@/components/chat/WhatsAppFormModal';
+import {
+  CHAT_CLASSIFICATION_TAGS,
+  normalizeChatTags,
+  type ChatClassificationTagId,
+} from '@/config/chatTags';
 import { getOntStatusMeta } from '@/utils/smartOltUi';
 import { StatusHelpTooltip } from '@/components/ui/status-help-tooltip';
 import {
@@ -199,13 +209,18 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [chatFilter, setChatFilter] = useState<
-    'all' | 'unread' | 'groups' | 'ai' | 'urgente' | 'suporte' | 'financeiro'
+    'all' | 'unread' | 'groups' | 'ai' | ChatClassificationTagId
   >('all');
   const [suggestingAi, setSuggestingAi] = useState(false);
   const [showClientInfo, setShowClientInfo] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1280 : true
   );
   const [showEditIspfyModal, setShowEditIspfyModal] = useState(false);
+  const [showFormModal, setShowFormModal] = useState(false);
+  const [groupParticipantsByChatId, setGroupParticipantsByChatId] = useState<
+    Record<string, GroupMentionCandidate[]>
+  >({});
+  const [loadingGroupParticipants, setLoadingGroupParticipants] = useState(false);
 
   // Sincroniza o cliente selecionado no Chat com o contexto global (FAB de O.S., Sidebar e botão O.S.)
   useEffect(() => {
@@ -406,7 +421,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
               isOnline: Boolean(data.isOnline) && !isGroupDoc,
               phone: data.phone ? String(data.phone) : docSnap.id,
               source: data.source || 'whatsapp',
-              tags: Array.isArray(data.tags) ? data.tags : [],
+              tags: normalizeChatTags(data.tags),
               aiEnabled: Boolean(data.aiEnabled) && !isGroupDoc,
               protocol: data.protocol || undefined,
               customNameLocked: Boolean(data.customNameLocked),
@@ -630,6 +645,10 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
           source: data.source || undefined,
           isPrivate: Boolean(data.isPrivate),
           zapiMessageId: data.zapiMessageId || data.messageId || data.zapiId || null,
+          zapiZaapId: data.zapiZaapId || null,
+          senderPhone: data.senderPhone ? String(data.senderPhone) : null,
+          mentioned: Array.isArray(data.mentioned) ? data.mentioned : undefined,
+          mentionAll: Boolean(data.mentionAll),
           deliveryStatus: data.deliveryStatus || undefined,
           deliveryError: data.deliveryError || null,
           reaction: data.reaction || null,
@@ -773,7 +792,13 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
   const sendMessageCore = useCallback(
     async (
       text: string,
-      options?: { isPrivate?: boolean; mediaOverride?: ChatMediaPayload; targetClientId?: string }
+      options?: {
+        isPrivate?: boolean;
+        mediaOverride?: ChatMediaPayload;
+        targetClientId?: string;
+        mentioned?: string[];
+        mentionAll?: boolean;
+      }
     ): Promise<boolean> => {
       const targetId = options?.targetClientId || selectedClientRef.current?.id;
       if (!targetId) return false;
@@ -851,6 +876,12 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
         const currentReply = replyingToRef.current;
         if (currentReply && !isPrivate) {
           messageDoc.replyTo = currentReply;
+        }
+        if (!isPrivate && Array.isArray(options?.mentioned) && options.mentioned.length > 0) {
+          messageDoc.mentioned = options.mentioned;
+        }
+        if (!isPrivate && options?.mentionAll) {
+          messageDoc.mentionAll = true;
         }
 
         await addDoc(collection(db, 'chat', targetId, 'mensagens'), messageDoc);
@@ -1218,8 +1249,8 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
               : '');
     setReplyingTo({
       id: msg.id,
-      zapiMessageId: msg.zapiMessageId || null,
-      user: msg.fromMe ? 'Você' : selectedClientRef.current?.name || msg.user,
+      zapiMessageId: msg.zapiMessageId || msg.zapiZaapId || null,
+      user: msg.fromMe ? 'Você' : selectedClientRef.current?.isGroup ? msg.user : selectedClientRef.current?.name || msg.user,
       content: snippet.slice(0, 140),
       mediaType: msg.mediaType,
     });
@@ -1227,17 +1258,36 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
     setTimeout(() => composerRef.current?.focus(), 40);
   }, []);
 
-  const scrollToMessage = useCallback((messageId: string) => {
-    const el = messagesScrollRef.current?.querySelector<HTMLElement>(
-      `[data-msg-id="${messageId}"]`
-    );
-    if (!el) return;
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    setHighlightedMsgId(messageId);
-    window.setTimeout(() => {
-      setHighlightedMsgId((prev) => (prev === messageId ? null : prev));
-    }, 1800);
-  }, []);
+  const scrollToMessage = useCallback(
+    (messageId: string, zapiMessageId?: string | null) => {
+      const container = messagesScrollRef.current;
+      if (!container) return;
+      const escapeAttr = (v: string) => v.replace(/"/g, '\\"');
+      let el = messageId
+        ? container.querySelector<HTMLElement>(`[data-msg-id="${escapeAttr(messageId)}"]`)
+        : null;
+      const zapiKey = String(zapiMessageId || messageId || '').trim();
+      if (!el && zapiKey) {
+        el =
+          container.querySelector<HTMLElement>(`[data-zapi-id="${escapeAttr(zapiKey)}"]`) ||
+          container.querySelector<HTMLElement>(`[data-zaap-id="${escapeAttr(zapiKey)}"]`);
+      }
+      if (!el) {
+        toast({
+          title: 'Mensagem antiga fora da janela visível',
+          description: 'Role para o topo e clique em "Carregar anteriores" para localizá-la.',
+        });
+        return;
+      }
+      const resolvedHighlightId = el.getAttribute('data-msg-id') || messageId;
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setHighlightedMsgId(resolvedHighlightId);
+      window.setTimeout(() => {
+        setHighlightedMsgId((prev) => (prev === resolvedHighlightId ? null : prev));
+      }, 1800);
+    },
+    [toast]
+  );
 
   const handleMessagesScroll = useCallback(() => {
     const el = messagesScrollRef.current;
@@ -1553,12 +1603,8 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
       if (chatFilter === 'unread') return c.unreadCount > 0;
       if (chatFilter === 'groups') return Boolean(c.isGroup);
       if (chatFilter === 'ai') return Boolean(c.aiEnabled);
-      if (
-        chatFilter === 'urgente' ||
-        chatFilter === 'suporte' ||
-        chatFilter === 'financeiro'
-      ) {
-        return Boolean(c.tags?.includes(chatFilter));
+      if (chatFilter !== 'all') {
+        return normalizeChatTags(c.tags).includes(chatFilter);
       }
       return true;
     });
@@ -1568,6 +1614,63 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
     () => (selectedClient ? clientMessages[selectedClient.id] || [] : []),
     [selectedClient, clientMessages]
   );
+
+  // Carrega participantes do grupo via Z-API para autocomplete @menções
+  useEffect(() => {
+    if (!selectedClient?.isGroup || !selectedClient.id) return;
+    const gid = selectedClient.id;
+    if (groupParticipantsByChatId[gid]) return;
+
+    let cancelled = false;
+    setLoadingGroupParticipants(true);
+    whapiService
+      .getGroupParticipants(gid)
+      .then((participants) => {
+        if (cancelled) return;
+        setGroupParticipantsByChatId((prev) => ({ ...prev, [gid]: participants }));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingGroupParticipants(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedClient?.id, selectedClient?.isGroup, groupParticipantsByChatId]);
+
+  const activeGroupParticipants = useMemo<GroupMentionCandidate[]>(() => {
+    if (!selectedClient?.isGroup) return [];
+    const byPhone = new Map<string, GroupMentionCandidate>();
+    for (const p of groupParticipantsByChatId[selectedClient.id] || []) {
+      const clean = p.phone.replace(/\D/g, '');
+      if (clean) byPhone.set(clean, { ...p, phone: clean });
+    }
+    for (const msg of currentMessages) {
+      const clean = String(msg.senderPhone || '').replace(/\D/g, '');
+      if (!clean) continue;
+      const existing = byPhone.get(clean);
+      const niceName =
+        msg.user && !/^[\d\s()+-]+$/.test(msg.user) && msg.user !== 'Membro'
+          ? msg.user
+          : '';
+      if (!existing) {
+        byPhone.set(clean, { phone: clean, name: niceName || `+${clean}` });
+      } else if (niceName && existing.name.startsWith('+')) {
+        byPhone.set(clean, { ...existing, name: niceName });
+      }
+    }
+    return Array.from(byPhone.values()).sort((a, b) =>
+      a.name.localeCompare(b.name, 'pt-BR')
+    );
+  }, [selectedClient?.id, selectedClient?.isGroup, groupParticipantsByChatId, currentMessages]);
+
+  const activeGroupMentionLookup = useMemo<Record<string, string>>(() => {
+    const map: Record<string, string> = {};
+    for (const p of activeGroupParticipants) {
+      map[p.phone] = p.name;
+    }
+    return map;
+  }, [activeGroupParticipants]);
 
   // Sincronização automática de visualização (✓✓ azul no WhatsApp do cliente + limpa não lida no celular)
   useEffect(() => {
@@ -1887,23 +1990,40 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                     label: groupsCount > 0 ? `Grupos (${groupsCount})` : 'Grupos',
                   },
                   { id: 'ai', label: 'IA' },
-                  { id: 'urgente', label: 'Urgente' },
-                  { id: 'suporte', label: 'Suporte' },
-                  { id: 'financeiro', label: 'Financeiro' },
                 ] as const
               ).map((f) => (
                 <button
                   key={f.id}
                   type="button"
                   onClick={() => setChatFilter(f.id)}
-                  className={`px-2.5 py-1 rounded-full text-[10px] font-semibold transition-colors border shrink-0 ${chatFilter === f.id
+                  className={`px-2.5 py-1 rounded-full text-[10px] font-semibold transition-colors border shrink-0 ${
+                    chatFilter === f.id
                       ? 'bg-primary text-primary-foreground border-primary'
                       : 'bg-secondary/50 text-muted-foreground border-border/60 hover:text-foreground'
-                    }`}
+                  }`}
                 >
                   {f.label}
                 </button>
               ))}
+              {CHAT_CLASSIFICATION_TAGS.map((tag) => {
+                const active = chatFilter === tag.id;
+                return (
+                  <button
+                    key={tag.id}
+                    type="button"
+                    onClick={() => setChatFilter(active ? 'all' : tag.id)}
+                    title={tag.label}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-semibold transition-colors border shrink-0 ${
+                      active
+                        ? tag.filterActiveClass
+                        : 'bg-secondary/50 text-muted-foreground border-border/60 hover:text-foreground'
+                    }`}
+                  >
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${tag.dotClass}`} />
+                    {tag.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -2407,6 +2527,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                         isGroupedWithPrev={isGroupedWithPrev}
                         isHighlighted={highlightedMsgId === message.id}
                         highlightQuery={showMessageSearch ? messageSearchQuery : undefined}
+                        mentionLookup={selectedClient.isGroup ? activeGroupMentionLookup : undefined}
                         onExpandImage={expandImage}
                         onRetryMessage={handleRetryMessage}
                         onReactMessage={handleReactMessage}
@@ -2445,6 +2566,9 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                 ref={composerRef}
                 clientId={selectedClient.id}
                 clientName={selectedClient.name}
+                isGroupChat={Boolean(selectedClient.isGroup)}
+                groupParticipants={activeGroupParticipants}
+                loadingGroupParticipants={loadingGroupParticipants}
                 replyingTo={replyingTo}
                 onCancelReply={handleCancelReply}
                 stagedMedia={stagedMedia}
@@ -2457,6 +2581,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                 onStageFile={stageFileForSend}
                 onSuggestAiReply={handleSuggestAiReply}
                 onMicError={handleMicError}
+                onOpenFormModal={() => setShowFormModal(true)}
               />
             </>
           ) : (
@@ -2695,6 +2820,14 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
           }
         }}
         onOpenLinkSidebar={() => setShowClientInfo(true)}
+      />
+
+      <WhatsAppFormModal
+        open={showFormModal}
+        onOpenChange={setShowFormModal}
+        chatId={selectedClient?.id}
+        clientName={selectedClient?.name}
+        onSendMessage={(text) => sendMessageCore(text, { isPrivate: false })}
       />
     </PageTransition>
   );

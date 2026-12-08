@@ -129,6 +129,16 @@ service cloud.firestore {
       allow read, write: if request.auth != null;
     }
 
+    // Convites de formulários enviados pelo WhatsApp — leitura/escrita direta só por operadores autenticados
+    match /chat_form_invites/{inviteId} {
+      allow read, write: if request.auth != null;
+    }
+
+    // Solicitações de novos planos/instalação (contém CPF/endereço/Wi-Fi)
+    match /registrations/{docId} {
+      allow create, read, update, delete: if request.auth != null;
+    }
+
     // Fallback seguro: não sobrescreve coleções internas protegidas (semântica OR das rules)
     match /{collection}/{document=**} {
       allow read: if !(collection in [
@@ -148,8 +158,10 @@ service cloud.firestore {
         'ispfy_clients_cache',
         'active_region_outages',
         'outage_watch',
+        'registrations',
         'notified_payments',
         'ispfy_audit_snapshots',
+        'chat_form_invites',
         'panel_users',
         'panel_user_pins'
       ]);

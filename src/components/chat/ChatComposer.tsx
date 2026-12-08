@@ -9,7 +9,9 @@ import React, {
 } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
+  AtSign,
   Camera,
+  ClipboardList,
   FileText,
   Film,
   Loader2,
@@ -26,6 +28,7 @@ import {
   Sparkles,
   Trash2,
   Unlock,
+  Users,
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -79,6 +82,13 @@ function getBestAudioRecorderMime(): { mimeType: string; ext: string } {
   return { mimeType: '', ext: 'webm' };
 }
 
+export interface GroupMentionCandidate {
+  phone: string;
+  name: string;
+  isAdmin?: boolean;
+  isSuperAdmin?: boolean;
+}
+
 export interface ChatComposerHandle {
   setDraft: (text: string) => void;
   focus: () => void;
@@ -88,6 +98,9 @@ export interface ChatComposerHandle {
 interface ChatComposerProps {
   clientId: string;
   clientName?: string;
+  isGroupChat?: boolean;
+  groupParticipants?: GroupMentionCandidate[];
+  loadingGroupParticipants?: boolean;
   replyingTo: ReplyToSnapshot | null;
   onCancelReply: () => void;
   stagedMedia: StagedMediaFile | null;
@@ -97,7 +110,12 @@ interface ChatComposerProps {
   suggestingAi: boolean;
   onSend: (
     text: string,
-    options: { isPrivate: boolean; mediaOverride?: ChatMediaPayload }
+    options: {
+      isPrivate: boolean;
+      mediaOverride?: ChatMediaPayload;
+      mentioned?: string[];
+      mentionAll?: boolean;
+    }
   ) => Promise<boolean>;
   onUploadRecordedAudio: (
     targetClientId: string,
@@ -108,6 +126,7 @@ interface ChatComposerProps {
   onStageFile: (file: File, forcedType?: 'image' | 'video' | 'audio' | 'document') => void;
   onSuggestAiReply: () => Promise<string | null>;
   onMicError: () => void;
+  onOpenFormModal?: () => void;
 }
 
 const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
@@ -115,6 +134,9 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
     {
       clientId,
       clientName,
+      isGroupChat = false,
+      groupParticipants = [],
+      loadingGroupParticipants = false,
       replyingTo,
       onCancelReply,
       stagedMedia,
@@ -127,10 +149,12 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
       onStageFile,
       onSuggestAiReply,
       onMicError,
+      onOpenFormModal,
     },
     ref
   ) => {
     const [draft, setDraft] = useState('');
+    const [caretPos, setCaretPos] = useState(0);
     const [isPrivateMode, setIsPrivateMode] = useState(false);
     const [showAttachMenu, setShowAttachMenu] = useState(false);
     const [showEmojiPicker, setShowEmojiPicker] = useState(false);
@@ -138,6 +162,8 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
     const [initialMacroCmd, setInitialMacroCmd] = useState<string | undefined>(undefined);
     const [slashMenuDismissed, setSlashMenuDismissed] = useState(false);
     const [slashSelectedIndex, setSlashSelectedIndex] = useState(0);
+    const [mentionMenuDismissed, setMentionMenuDismissed] = useState(false);
+    const [mentionSelectedIndex, setMentionSelectedIndex] = useState(0);
 
     const {
       macros: slashMacros,
@@ -193,6 +219,7 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
     useEffect(() => {
       setShowAttachMenu(false);
       setShowEmojiPicker(false);
+      setMentionMenuDismissed(false);
     }, [clientId]);
 
     const cleanupRecordingResources = useCallback(() => {
@@ -376,6 +403,91 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
       setSlashSelectedIndex(0);
     }, [draft]);
 
+    const activeMentionMatch = useMemo(() => {
+      if (!isGroupChat || mentionMenuDismissed || isSlashQueryActive) return null;
+      const beforeCaret = draft.slice(0, caretPos);
+      const match = /(?:^|\s)@([^\s@]*)$/.exec(beforeCaret);
+      if (!match) return null;
+      const needle = match[1].toLowerCase();
+      const atStart = beforeCaret.length - match[1].length - 1;
+      return { needle, atStart, endPos: caretPos };
+    }, [isGroupChat, mentionMenuDismissed, isSlashQueryActive, draft, caretPos]);
+
+    const mentionCandidates = useMemo(() => {
+      if (!activeMentionMatch) return [] as Array<GroupMentionCandidate & { isAll?: boolean }>;
+      const needle = activeMentionMatch.needle;
+      const list: Array<GroupMentionCandidate & { isAll?: boolean }> = [];
+      if (!needle || 'all'.includes(needle) || 'todos'.includes(needle)) {
+        list.push({
+          phone: 'all',
+          name: 'Mencionar todos do grupo (@todos)',
+          isAll: true,
+        });
+      }
+      for (const participant of groupParticipants) {
+        const cleanDigits = participant.phone.replace(/\D/g, '');
+        if (
+          !needle ||
+          participant.name.toLowerCase().includes(needle) ||
+          cleanDigits.includes(needle)
+        ) {
+          list.push(participant);
+        }
+        if (list.length >= 35) break;
+      }
+      return list;
+    }, [activeMentionMatch, groupParticipants]);
+
+    useEffect(() => {
+      setMentionSelectedIndex(0);
+    }, [activeMentionMatch?.needle]);
+
+    const applyMentionCandidate = useCallback(
+      (candidate: GroupMentionCandidate & { isAll?: boolean }) => {
+        if (!activeMentionMatch) return;
+        const token = candidate.isAll
+          ? '@all '
+          : `@${candidate.phone.replace(/\D/g, '')} `;
+        const nextDraft =
+          draft.slice(0, activeMentionMatch.atStart) +
+          token +
+          draft.slice(activeMentionMatch.endPos);
+        const nextCaret = activeMentionMatch.atStart + token.length;
+        setDraft(nextDraft);
+        setCaretPos(nextCaret);
+        setMentionMenuDismissed(false);
+        requestAnimationFrame(() => {
+          const el = textareaRef.current;
+          if (!el) return;
+          el.focus();
+          el.setSelectionRange(nextCaret, nextCaret);
+          el.style.height = 'auto';
+          el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+        });
+      },
+      [activeMentionMatch, draft]
+    );
+
+    const triggerMentionInsert = useCallback(() => {
+      const el = textareaRef.current;
+      const pos = el?.selectionStart ?? draft.length;
+      const needsSpace = pos > 0 && !/\s/.test(draft.charAt(pos - 1));
+      const insertText = needsSpace ? ' @' : '@';
+      const nextDraft = draft.slice(0, pos) + insertText + draft.slice(pos);
+      const nextCaret = pos + insertText.length;
+      setDraft(nextDraft);
+      setCaretPos(nextCaret);
+      setMentionMenuDismissed(false);
+      setShowAttachMenu(false);
+      setShowEmojiPicker(false);
+      requestAnimationFrame(() => {
+        const area = textareaRef.current;
+        if (!area) return;
+        area.focus();
+        area.setSelectionRange(nextCaret, nextCaret);
+      });
+    }, [draft]);
+
     const applySelectedMacro = useCallback(
       (macro: SlashMacro) => {
         const resolvedText = applySlashMacroVariables(macro.text, clientName);
@@ -405,9 +517,22 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
       if (!canSend) return;
       const textToSend = draft;
       const privateFlag = isPrivateMode;
-      const ok = await onSend(textToSend, { isPrivate: privateFlag });
+      const mentionAll = isGroupChat && /(?:^|\s)@(all|todos)\b/i.test(textToSend);
+      const mentioned = isGroupChat
+        ? Array.from(
+            new Set(
+              Array.from(textToSend.matchAll(/@(\d{8,16})\b/g)).map((m) => m[1])
+            )
+          )
+        : [];
+      const ok = await onSend(textToSend, {
+        isPrivate: privateFlag,
+        ...(mentioned.length > 0 ? { mentioned } : {}),
+        ...(mentionAll ? { mentionAll: true } : {}),
+      });
       if (ok) {
         setDraft('');
+        setCaretPos(0);
         if (textareaRef.current) {
           textareaRef.current.style.height = 'auto';
         }
@@ -461,6 +586,65 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
           onChange={(e) => handleFileInputChange(e, 'document')}
           className="hidden"
         />
+
+        {/* Menções @ em Grupos WhatsApp */}
+        {activeMentionMatch && (
+          <div className="absolute bottom-full left-4 right-4 mb-2 bg-popover border border-border rounded-xl shadow-xl p-1.5 z-20 max-h-64 flex flex-col">
+            <div className="flex items-center justify-between gap-2 px-2 py-1 border-b border-border/60 mb-1">
+              <p className="text-[10px] font-bold uppercase text-muted-foreground flex items-center gap-1.5">
+                <AtSign className="w-3 h-3 text-primary" />
+                Mencionar no Grupo (↑↓ / Enter)
+              </p>
+              {loadingGroupParticipants && (
+                <span className="inline-flex items-center gap-1 text-[10px] text-muted-foreground">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  Carregando membros...
+                </span>
+              )}
+            </div>
+            {mentionCandidates.length > 0 ? (
+              <div className="overflow-y-auto space-y-0.5">
+                {mentionCandidates.map((cand, idx) => (
+                  <button
+                    key={`${cand.phone}-${idx}`}
+                    type="button"
+                    onMouseEnter={() => setMentionSelectedIndex(idx)}
+                    onClick={() => applyMentionCandidate(cand)}
+                    className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 transition-colors ${
+                      idx === mentionSelectedIndex
+                        ? 'bg-primary/15 text-foreground'
+                        : 'hover:bg-secondary'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 text-[10px] font-bold ${
+                          cand.isAll
+                            ? 'bg-amber-500/20 text-amber-600 dark:text-amber-300'
+                            : 'bg-primary/15 text-primary'
+                        }`}
+                      >
+                        {cand.isAll ? (
+                          <Users className="w-3.5 h-3.5" />
+                        ) : (
+                          cand.name.substring(0, 2).toUpperCase()
+                        )}
+                      </span>
+                      <span className="font-semibold truncate">{cand.name}</span>
+                    </span>
+                    <span className="text-[10px] font-mono text-muted-foreground shrink-0">
+                      {cand.isAll ? '@all' : `+${cand.phone}`}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="px-2.5 py-2.5 text-xs text-muted-foreground text-center">
+                Nenhum participante encontrado para @{activeMentionMatch.needle}
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Atalhos / (Slash Macros dinâmicos + cadastro rápido) */}
         {isSlashQueryActive && (
@@ -582,6 +766,21 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
                 <span>Arquivo de Áudio</span>
               </button>
               <div className="h-px bg-border/70 my-1" />
+              {onOpenFormModal && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAttachMenu(false);
+                    onOpenFormModal();
+                  }}
+                  className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-emerald-500/10 text-xs font-semibold text-emerald-600 dark:text-emerald-400 transition-colors"
+                >
+                  <span className="w-8 h-8 rounded-lg bg-emerald-500/15 text-emerald-500 flex items-center justify-center">
+                    <ClipboardList className="w-4 h-4" />
+                  </span>
+                  <span>Formulário WhatsApp</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={startRecording}
@@ -783,6 +982,32 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
               <Slash className="w-4 h-4" />
             </Button>
 
+            {isGroupChat && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-10 w-10 rounded-xl shrink-0 text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors"
+                onClick={triggerMentionInsert}
+                title="Mencionar participante no grupo (@)"
+              >
+                <AtSign className="w-4 h-4" />
+              </Button>
+            )}
+
+            {onOpenFormModal && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="hidden sm:inline-flex h-10 w-10 rounded-xl shrink-0 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 transition-colors"
+                onClick={onOpenFormModal}
+                title="Enviar formulário estruturado no WhatsApp"
+              >
+                <ClipboardList className="w-4 h-4" />
+              </Button>
+            )}
+
             <Button
               type="button"
               variant="ghost"
@@ -806,6 +1031,8 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
                   ? 'Escreva uma nota interna (não vai para o cliente)...'
                   : stagedMedia
                   ? 'Adicione uma legenda opcional...'
+                  : isGroupChat
+                  ? 'Mensagem, @mencionar ou /atalhos...'
                   : 'Mensagem, /atalhos ou cole uma foto (Ctrl+V)...'
               }
               className={`flex-1 bg-transparent border-none focus:outline-none focus:ring-0 text-sm py-2.5 resize-none max-h-32 transition-colors text-foreground placeholder:text-muted-foreground ${
@@ -814,13 +1041,38 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
               rows={1}
               value={draft}
               onPaste={handlePaste}
+              onClick={(e) => setCaretPos(e.currentTarget.selectionStart ?? draft.length)}
+              onKeyUp={(e) => setCaretPos(e.currentTarget.selectionStart ?? draft.length)}
               onChange={(e) => {
                 setDraft(e.target.value);
+                setCaretPos(e.target.selectionStart ?? e.target.value.length);
                 setSlashMenuDismissed(false);
+                setMentionMenuDismissed(false);
                 e.target.style.height = 'auto';
                 e.target.style.height = `${Math.min(e.target.scrollHeight, 128)}px`;
               }}
               onKeyDown={(e) => {
+                if (activeMentionMatch && mentionCandidates.length > 0) {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setMentionSelectedIndex((prev) => (prev + 1) % mentionCandidates.length);
+                    return;
+                  }
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setMentionSelectedIndex(
+                      (prev) => (prev - 1 + mentionCandidates.length) % mentionCandidates.length
+                    );
+                    return;
+                  }
+                  if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                    e.preventDefault();
+                    const picked =
+                      mentionCandidates[mentionSelectedIndex] || mentionCandidates[0];
+                    if (picked) applyMentionCandidate(picked);
+                    return;
+                  }
+                }
                 if (isSlashQueryActive && activeSlashMacros.length > 0) {
                   if (e.key === 'ArrowDown') {
                     e.preventDefault();
@@ -845,7 +1097,9 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
                   e.preventDefault();
                   void handleSubmit();
                 } else if (e.key === 'Escape') {
-                  if (isSlashQueryActive) {
+                  if (activeMentionMatch) {
+                    setMentionMenuDismissed(true);
+                  } else if (isSlashQueryActive) {
                     setSlashMenuDismissed(true);
                   } else {
                     onCancelReply();

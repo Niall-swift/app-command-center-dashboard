@@ -1,5 +1,6 @@
 import * as functions from "firebase-functions/v1";
 import * as admin from "firebase-admin";
+import axios from "axios";
 import { GoogleGenerativeAI, SchemaType } from "@google/generative-ai";
 import { verifyAuth } from "./config/auth";
 import { getIspfyConfig } from "./config/env";
@@ -11,6 +12,7 @@ import {
   type GroqChatMessage,
   type GroqToolDefinition,
 } from "./services/groqClient";
+import { callFreeAiFallbackServer } from "./services/openAiBridge";
 
 if (admin.apps.length === 0) {
   admin.initializeApp();
@@ -1112,5 +1114,71 @@ export const aiChatJosue = functions
         text: "Puxa, deu um tilt aqui no meu sistema... 😵 Pode repetir o que você precisa? O Josué aqui está pronto para tentar de novo!",
       };
     }
+  });
+
+const ALLOWED_GEMINI_PROXY_MODELS = new Set([
+  "gemini-2.5-flash",
+  "gemini-2.0-flash",
+  "gemini-1.5-flash",
+]);
+
+/**
+ * Proxy autenticado para chamadas de IA do app mobile (Gemini com fallback OpenAI-compatible no servidor),
+ * mantendo chaves fora do bundle do aplicativo.
+ */
+export const geminiGenerateProxy = functions
+  .runWith({ secrets: ["GEMINI_API_KEY"], timeoutSeconds: 60, memory: "256MB" })
+  .https.onCall(async (data, context) => {
+    verifyAuth(context);
+
+    const requestedModel =
+      typeof data?.model === "string" ? data.model.trim() : "gemini-2.5-flash";
+    const model = ALLOWED_GEMINI_PROXY_MODELS.has(requestedModel)
+      ? requestedModel
+      : "gemini-2.5-flash";
+
+    if (!data?.contents || !Array.isArray(data.contents)) {
+      throw new functions.https.HttpsError(
+        "invalid-argument",
+        "Campo 'contents' obrigatório."
+      );
+    }
+
+    const payload: Record<string, any> = {
+      contents: data.contents,
+    };
+    if (data.systemInstruction) payload.systemInstruction = data.systemInstruction;
+    if (data.tools) payload.tools = data.tools;
+    if (data.generationConfig) payload.generationConfig = data.generationConfig;
+
+    const apiKey = getOptionalGeminiKey();
+    if (apiKey) {
+      try {
+        const response = await axios.post(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+          payload,
+          {
+            headers: { "Content-Type": "application/json" },
+            timeout: 45000,
+          }
+        );
+        return response.data;
+      } catch (error: any) {
+        console.warn(
+          "⚠️ [geminiGenerateProxy] Gemini falhou, tentando fallback gratuito no servidor:",
+          error?.response?.status || error?.message
+        );
+      }
+    }
+
+    const fallbackResponse = await callFreeAiFallbackServer(payload);
+    if (fallbackResponse) {
+      return fallbackResponse;
+    }
+
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "Nenhum provedor de IA configurado ou disponível no servidor (GEMINI_API_KEY, GROQ_API_KEY, CEREBRAS_API_KEY ou OPENROUTER_API_KEY)."
+    );
   });
 

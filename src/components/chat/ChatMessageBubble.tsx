@@ -11,13 +11,14 @@ interface ChatMessageBubbleProps {
   isGroupedWithPrev: boolean;
   isHighlighted: boolean;
   highlightQuery?: string;
+  mentionLookup?: Record<string, string>;
   onExpandImage: (url: string) => void;
   onRetryMessage: (message: Message) => void;
   onReactMessage: (message: Message, emoji: string) => void;
   onReplyMessage: (message: Message) => void;
   onEditMessage: (message: Message, newText: string) => Promise<boolean>;
   onDeleteForEveryone: (message: Message) => Promise<boolean>;
-  onScrollToMessage: (messageId: string) => void;
+  onScrollToMessage: (messageId: string, zapiMessageId?: string | null) => void;
 }
 
 const GROUP_SENDER_COLORS = [
@@ -50,6 +51,7 @@ const ChatMessageBubbleInner: React.FC<ChatMessageBubbleProps> = ({
   isGroupedWithPrev,
   isHighlighted,
   highlightQuery,
+  mentionLookup,
   onExpandImage,
   onRetryMessage,
   onReactMessage,
@@ -70,6 +72,8 @@ const ChatMessageBubbleInner: React.FC<ChatMessageBubbleProps> = ({
 
       <div
         data-msg-id={message.id}
+        data-zapi-id={message.zapiMessageId || undefined}
+        data-zaap-id={message.zapiZaapId || undefined}
         className={`relative flex ${message.fromMe ? 'justify-end' : 'justify-start'} ${
           message.isPrivate ? 'my-2.5' : isGroupedWithPrev ? 'mt-1' : 'mt-3'
         } ${message.reaction ? 'mb-4' : ''}`}
@@ -101,6 +105,7 @@ const ChatMessageBubbleInner: React.FC<ChatMessageBubbleProps> = ({
           <ChatMessageContent
             message={message}
             highlightQuery={highlightQuery}
+            mentionLookup={mentionLookup}
             onExpandImage={onExpandImage}
             onRetryMessage={onRetryMessage}
             onReactMessage={onReactMessage}
@@ -124,6 +129,7 @@ export const ChatMessageBubble = React.memo(
     prev.isGroupedWithPrev === next.isGroupedWithPrev &&
     prev.isHighlighted === next.isHighlighted &&
     prev.highlightQuery === next.highlightQuery &&
+    prev.mentionLookup === next.mentionLookup &&
     prev.onExpandImage === next.onExpandImage &&
     prev.onRetryMessage === next.onRetryMessage &&
     prev.onReactMessage === next.onReactMessage &&

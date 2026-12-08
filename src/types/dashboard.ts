@@ -33,6 +33,10 @@ export interface Message {
   fromMe?: boolean;
   text?: string;
   zapiMessageId?: string | null;
+  zapiZaapId?: string | null;
+  senderPhone?: string | null;
+  mentioned?: string[];
+  mentionAll?: boolean;
   deliveryStatus?: 'SENDING' | 'SENT' | 'RECEIVED' | 'READ' | 'PLAYED' | 'FAILED';
   deliveryError?: string | null;
   reaction?: string | null;

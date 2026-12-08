@@ -37,7 +37,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { smartOltService } from '@/services/smartolt/smartOltService';
-import type { SmartOltOpticalRadarResponse } from '@/types/smartOlt';
+import type { SmartOltOnuTypeSpec, SmartOltOpticalRadarResponse } from '@/types/smartOlt';
 
 // Cache em memória de 3 min para navegação instantânea ao voltar ao Dashboard
 const CACHE_TTL_MS = 3 * 60 * 1000;
@@ -115,6 +115,23 @@ export const SmartOltHealthCharts: React.FC = () => {
     cachedRadarSnapshot ? new Date(cachedRadarSnapshot.fetchedAt) : null
   );
   const [chartMode, setChartMode] = useState<OltChartMode>('onus');
+  const [showOnuTypes, setShowOnuTypes] = useState(false);
+  const [loadingOnuTypes, setLoadingOnuTypes] = useState(false);
+  const [onuTypes, setOnuTypes] = useState<SmartOltOnuTypeSpec[]>([]);
+
+  const handleToggleOnuTypes = async () => {
+    const next = !showOnuTypes;
+    setShowOnuTypes(next);
+    if (next && onuTypes.length === 0) {
+      setLoadingOnuTypes(true);
+      try {
+        const list = await smartOltService.getOnuTypes(false);
+        setOnuTypes(list);
+      } finally {
+        setLoadingOnuTypes(false);
+      }
+    }
+  };
 
   const loadSmartOltData = useCallback(async (forceFresh = false) => {
     if (!forceFresh && cachedRadarSnapshot && Date.now() - cachedRadarSnapshot.fetchedAt < CACHE_TTL_MS) {
@@ -312,7 +329,16 @@ export const SmartOltHealthCharts: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          <Button
+            variant={showOnuTypes ? 'default' : 'outline'}
+            size="sm"
+            onClick={handleToggleOnuTypes}
+            className="h-8 text-xs gap-1.5 rounded-xl"
+          >
+            <Server className="w-3.5 h-3.5" />
+            Modelos ONU
+          </Button>
           <Button
             variant="outline"
             size="sm"
@@ -334,6 +360,71 @@ export const SmartOltHealthCharts: React.FC = () => {
           </Button>
         </div>
       </div>
+
+      {showOnuTypes && (
+        <Card className="border-indigo-500/25 bg-card shadow-sm">
+          <CardHeader className="px-5 py-3 border-b border-border/60 flex flex-row items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-sm font-bold flex items-center gap-2">
+                <Server className="w-4 h-4 text-indigo-500" />
+                Modelos de Roteador/ONU retornados pela SmartOLT
+              </CardTitle>
+              <CardDescription className="text-xs">
+                Catálogo retornado por `/system/get_onu_types` com portas Ethernet, Wi-Fi e modo
+              </CardDescription>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 text-xs"
+              disabled={loadingOnuTypes}
+              onClick={async () => {
+                setLoadingOnuTypes(true);
+                try {
+                  const list = await smartOltService.getOnuTypes(true);
+                  setOnuTypes(list);
+                } finally {
+                  setLoadingOnuTypes(false);
+                }
+              }}
+            >
+              <RefreshCw className={`w-3 h-3 mr-1 ${loadingOnuTypes ? 'animate-spin' : ''}`} />
+              Recarregar
+            </Button>
+          </CardHeader>
+          <CardContent className="p-4">
+            {loadingOnuTypes ? (
+              <p className="text-xs text-muted-foreground">Consultando modelos na API SmartOLT...</p>
+            ) : onuTypes.length === 0 ? (
+              <p className="text-xs text-muted-foreground">Nenhum modelo retornado pela SmartOLT.</p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-72 overflow-y-auto pr-1">
+                {onuTypes.map((t) => (
+                  <div
+                    key={`${t.id}-${t.name}`}
+                    className="p-2.5 rounded-xl border border-border/70 bg-muted/30 text-xs space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-foreground truncate" title={t.name}>
+                        {t.name}
+                      </span>
+                      {t.pon_type ? (
+                        <Badge variant="outline" className="text-[10px] uppercase font-mono">
+                          {t.pon_type}
+                        </Badge>
+                      ) : null}
+                    </div>
+                    <p className="text-[11px] text-muted-foreground font-mono">
+                      {t.capability || 'N/D'} • LAN: {t.ethernet_ports ?? '?'} • Wi-Fi: {t.wifi_ports ?? '?'}
+                      {t.voip_ports ? ` • VoIP: ${t.voip_ports}` : ''}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {errorMsg && !data ? (
         <Card className="border-rose-500/30 bg-rose-500/5">

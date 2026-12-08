@@ -21,6 +21,11 @@ import {
   useChatSidebarLayout,
   type ChatSidebarWidgetId,
 } from '@/hooks/useChatSidebarLayout';
+import {
+  CHAT_CLASSIFICATION_TAGS,
+  getChatTagMeta,
+  normalizeChatTags,
+} from '@/config/chatTags';
 import type { SmartOltOnu } from '@/types/smartOlt';
 import {
   User,
@@ -68,8 +73,6 @@ import {
   doc,
   updateDoc,
   setDoc,
-  arrayUnion,
-  arrayRemove,
   onSnapshot,
   collection,
   addDoc,
@@ -177,14 +180,6 @@ function getClientAddressLine(c: ISPFYClienteData): { line1: string; line2: stri
   return { line1, line2 };
 }
 
-const AVAILABLE_TAGS = [
-  { id: 'suporte', label: 'Suporte', color: 'bg-blue-500/15 text-blue-600 dark:text-blue-300 border-blue-500/30' },
-  { id: 'financeiro', label: 'Financeiro', color: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30' },
-  { id: 'vendas', label: 'Vendas', color: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30' },
-  { id: 'urgente', label: 'Urgente', color: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30' },
-  { id: 'resolvido', label: 'Resolvido', color: 'bg-muted text-muted-foreground border-border' },
-];
-
 interface CachedClient360Entry {
   fetchedAt: number;
   ispfyData: ISPFYClienteData;
@@ -269,7 +264,7 @@ function ClientInfoCardInner({
       (snap) => {
         if (snap.exists()) {
           const data = snap.data();
-          setActiveTags(Array.isArray(data.tags) ? data.tags : []);
+          setActiveTags(normalizeChatTags(data.tags));
           setAiEnabled(Boolean(data.aiEnabled));
           const linked = data.ispfy_id || data.ixc_id || null;
           setSavedIspfyId(linked ? String(linked) : null);
@@ -632,13 +627,19 @@ function ClientInfoCardInner({
   const toggleTag = async (tagId: string) => {
     try {
       const chatRef = doc(db, 'chat', clientId);
-      if (activeTags.includes(tagId)) {
-        await updateDoc(chatRef, { tags: arrayRemove(tagId) });
+      const current = normalizeChatTags(activeTags);
+      const isSelected = current.includes(tagId);
+      let nextTags: string[];
+      if (isSelected) {
+        nextTags = current.filter((t) => t !== tagId);
       } else {
-        await updateDoc(chatRef, { tags: arrayUnion(tagId) });
+        const meta = getChatTagMeta(tagId);
+        const exclusiveSet = new Set<string>(meta?.exclusiveWith || []);
+        nextTags = [...current.filter((t) => !exclusiveSet.has(t) && t !== tagId), tagId];
       }
+      await setDoc(chatRef, { tags: nextTags }, { merge: true });
     } catch {
-      toast.error('Erro ao atualizar tags');
+      toast.error('Erro ao atualizar classificação');
     }
   };
 
@@ -1000,26 +1001,59 @@ function ClientInfoCardInner({
             Avaliar
           </Button>
         </CardHeader>
-        <CardContent className="p-3">
-          <div className="flex flex-wrap gap-1.5">
-            {AVAILABLE_TAGS.map((tag) => {
-              const isActive = activeTags.includes(tag.id);
-              return (
-                <Badge
-                  key={tag.id}
-                  variant="outline"
-                  className={`cursor-pointer transition-all border px-2 py-0.5 text-[10px] rounded-full ${
-                    isActive
-                      ? tag.color
-                      : 'bg-muted/40 text-muted-foreground border-border/60 hover:border-border'
-                  }`}
-                  onClick={() => toggleTag(tag.id)}
-                >
-                  {tag.label}
-                  {isActive && <CheckCircle2 className="w-2.5 h-2.5 ml-1" />}
-                </Badge>
-              );
-            })}
+        <CardContent className="p-3 space-y-2.5">
+          <div>
+            <p className="text-[9px] font-bold uppercase tracking-wider text-muted-foreground mb-1.5">
+              Situação do Contato
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {CHAT_CLASSIFICATION_TAGS.filter((tag) => tag.group === 'status').map((tag) => {
+                const isActive = activeTags.includes(tag.id);
+                return (
+                  <Badge
+                    key={tag.id}
+                    variant="outline"
+                    className={`cursor-pointer transition-all border px-2 py-0.5 text-[10px] rounded-full font-semibold inline-flex items-center gap-1.5 ${
+                      isActive
+                        ? `${tag.badgeClass} shadow-xs`
+                        : 'bg-muted/40 text-muted-foreground border-border/60 hover:border-border'
+                    }`}
+                    onClick={() => void toggleTag(tag.id)}
+                  >
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${tag.dotClass}`} />
+                    {tag.label}
+                    {isActive && <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />}
+                  </Badge>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="pt-1 border-t border-border/50">
+            <p className="text-[9px] font-bold uppercase tracking-wider text-muted-foreground mb-1.5">
+              Atendimento
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {CHAT_CLASSIFICATION_TAGS.filter((tag) => tag.group === 'atendimento').map((tag) => {
+                const isActive = activeTags.includes(tag.id);
+                return (
+                  <Badge
+                    key={tag.id}
+                    variant="outline"
+                    className={`cursor-pointer transition-all border px-2 py-0.5 text-[10px] rounded-full font-semibold inline-flex items-center gap-1.5 ${
+                      isActive
+                        ? `${tag.badgeClass} shadow-xs`
+                        : 'bg-muted/40 text-muted-foreground border-border/60 hover:border-border'
+                    }`}
+                    onClick={() => void toggleTag(tag.id)}
+                  >
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${tag.dotClass}`} />
+                    {tag.label}
+                    {isActive && <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />}
+                  </Badge>
+                );
+              })}
+            </div>
           </div>
         </CardContent>
       </Card>

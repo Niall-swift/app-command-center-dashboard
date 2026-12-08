@@ -27,6 +27,7 @@ const Settings = lazy(() => import("./pages/Settings"));
 const Raffle = lazy(() => import("./pages/Raffle"));
 const PaidRaffles = lazy(() => import("./pages/PaidRaffles"));
 const PublicPaidRaffle = lazy(() => import("./pages/PublicPaidRaffle"));
+const PublicChatForm = lazy(() => import("./pages/PublicChatForm"));
 const TechnicalSupport = lazy(() => import("./pages/TechnicalSupport"));
 const NetworkMap = lazy(() => import("./pages/NetworkMap"));
 const Movies = lazy(() => import("./pages/Movies"));
@@ -115,7 +116,9 @@ function AnimatedRoutes() {
 
 function AppContent() {
   const location = useLocation();
-  const isPublicRoute = location.pathname.startsWith("/sorteio-compra/");
+  const isPublicRoute =
+    location.pathname.startsWith("/sorteio-compra/") ||
+    location.pathname.startsWith("/formulario/");
 
   if (isPublicRoute) {
     return (
@@ -123,6 +126,7 @@ function AppContent() {
         <Suspense fallback={<PageLoader />}>
           <Routes>
             <Route path="/sorteio-compra/:id" element={<PublicPaidRaffle />} />
+            <Route path="/formulario/:id" element={<PublicChatForm />} />
           </Routes>
         </Suspense>
       </ErrorBoundary>
