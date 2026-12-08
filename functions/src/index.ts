@@ -3541,6 +3541,7 @@ export const publicChatForm = functions
               bairro: cleanAnswers.bairro || "",
               reference: cleanAnswers.referencia || "",
               plan: cleanAnswers.plano || "",
+              dueDate: cleanAnswers.vencimento || "",
               preferredTime: cleanAnswers.melhorHorario || "",
               notes: cleanAnswers.observacoes || "",
               chatId,

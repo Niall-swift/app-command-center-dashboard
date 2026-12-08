@@ -105,12 +105,20 @@ export const ALL_CHAT_FORM_FIELDS: readonly ChatFormFieldDef[] = [
     placeholder: 'Selecione o plano desejado',
     type: 'select',
     options: [
-      'Fibra 300 Mega',
-      'Fibra 500 Mega',
-      'Fibra 700 Mega',
-      'Fibra 1 Giga',
-      'A combinar com atendente',
+      'Fibra 150 Mega 64,99 R$',
+      'Fibra 300 Mega 79,99 R$',
+      'Fibra 550 Mega 99,99 R$',
+      'Fibra 700 Mega 119,99 R$',
     ],
+    required: false,
+    colSpan: 1,
+  },
+  {
+    key: 'vencimento',
+    label: 'Vencimento Disponível',
+    placeholder: 'Selecione o dia de vencimento (05, 10, 15, 20 ou 25)',
+    type: 'select',
+    options: ['05', '10', '15', '20', '25'],
     required: false,
     colSpan: 1,
   },
@@ -165,6 +173,7 @@ export const CHAT_FORM_TEMPLATES: readonly ChatFormTemplate[] = [
       'bairro',
       'referencia',
       'plano',
+      'vencimento',
       'melhorHorario',
       'observacoes',
     ],
@@ -229,7 +238,15 @@ export function buildWhatsAppTextQuestionnaire(
   const lines = fieldKeys
     .map((key) => CHAT_FORM_FIELD_MAP.get(key))
     .filter((f): f is ChatFormFieldDef => Boolean(f))
-    .map((f) => `*${f.label}:* `);
+    .map((f) => {
+      if (f.key === 'vencimento' && f.options?.length) {
+        return `📅 *${f.label}* (${f.options.join(' • ')}): `;
+      }
+      if (f.key === 'plano' && f.options?.length) {
+        return `📶 *${f.label}* (${f.options.join(' • ')}): `;
+      }
+      return `*${f.label}:* `;
+    });
 
   return [
     `📋 *${title}*`,
