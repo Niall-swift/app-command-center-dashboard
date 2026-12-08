@@ -12,6 +12,7 @@ export interface ChatFormFieldDef {
   placeholder: string;
   type: ChatFormFieldType;
   required?: boolean;
+  minLength?: number;
   options?: string[];
   colSpan?: 1 | 2;
 }
@@ -123,6 +124,23 @@ export const ALL_CHAT_FORM_FIELDS: readonly ChatFormFieldDef[] = [
     colSpan: 1,
   },
   {
+    key: 'wifiNome',
+    label: 'Nome da Rede Wi-Fi',
+    placeholder: 'Ex: FamiliaSilva_5G',
+    type: 'text',
+    required: false,
+    colSpan: 1,
+  },
+  {
+    key: 'wifiSenha',
+    label: 'Senha do Wi-Fi (mín. 8 caracteres)',
+    placeholder: 'Mínimo 8 caracteres',
+    type: 'text',
+    required: false,
+    minLength: 8,
+    colSpan: 1,
+  },
+  {
     key: 'melhorHorario',
     label: 'Melhor Horário para Visita/Contato',
     placeholder: 'Selecione o turno',
@@ -174,6 +192,8 @@ export const CHAT_FORM_TEMPLATES: readonly ChatFormTemplate[] = [
       'referencia',
       'plano',
       'vencimento',
+      'wifiNome',
+      'wifiSenha',
       'melhorHorario',
       'observacoes',
     ],

@@ -130,6 +130,7 @@ export const WhatsAppFormModal: React.FC<WhatsAppFormModalProps> = ({
         placeholder: f.placeholder,
         type: f.type,
         required: Boolean(f.required),
+        ...(f.minLength ? { minLength: f.minLength } : {}),
         ...(f.options ? { options: f.options } : {}),
         colSpan: f.colSpan || 2,
       }));

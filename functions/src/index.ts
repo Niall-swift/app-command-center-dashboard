@@ -3441,11 +3441,12 @@ export const publicChatForm = functions
 
         const rawAnswers =
           body.answers && typeof body.answers === "object" ? body.answers : {};
-        const fields: Array<{ key: string; label: string; required?: boolean }> = Array.isArray(
-          inviteData.fields
-        )
-          ? inviteData.fields
-          : [];
+        const fields: Array<{
+          key: string;
+          label: string;
+          required?: boolean;
+          minLength?: number;
+        }> = Array.isArray(inviteData.fields) ? inviteData.fields : [];
 
         const cleanAnswers: Record<string, string> = {};
         const summaryLines: string[] = [];
@@ -3456,6 +3457,15 @@ export const publicChatForm = functions
             res.status(400).json({
               ok: false,
               error: `Campo obrigatório não preenchido: ${f.label}`,
+            });
+            return;
+          }
+          const minLen =
+            typeof f.minLength === "number" ? f.minLength : f.key === "wifiSenha" ? 8 : 0;
+          if (val && minLen > 0 && val.length < minLen) {
+            res.status(400).json({
+              ok: false,
+              error: `O campo ${f.label} deve ter no mínimo ${minLen} caracteres.`,
             });
             return;
           }
@@ -3542,6 +3552,8 @@ export const publicChatForm = functions
               reference: cleanAnswers.referencia || "",
               plan: cleanAnswers.plano || "",
               dueDate: cleanAnswers.vencimento || "",
+              wifiName: cleanAnswers.wifiNome || "",
+              wifiPassword: cleanAnswers.wifiSenha || "",
               preferredTime: cleanAnswers.melhorHorario || "",
               notes: cleanAnswers.observacoes || "",
               chatId,
