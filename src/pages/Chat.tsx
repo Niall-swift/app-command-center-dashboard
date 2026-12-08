@@ -649,6 +649,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
           senderPhone: data.senderPhone ? String(data.senderPhone) : null,
           mentioned: Array.isArray(data.mentioned) ? data.mentioned : undefined,
           mentionAll: Boolean(data.mentionAll),
+          replyQuoteWarning: data.replyQuoteWarning ? String(data.replyQuoteWarning) : null,
           deliveryStatus: data.deliveryStatus || undefined,
           deliveryError: data.deliveryError || null,
           reaction: data.reaction || null,
@@ -1100,9 +1101,10 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
   const handleReactMessage = useCallback(
     async (msg: Message, emoji: string) => {
       const current = selectedClientRef.current;
-      if (!current || !msg.zapiMessageId) return;
+      const targetMsgId = msg.zapiMessageId || msg.zapiZaapId;
+      if (!current || !targetMsgId) return;
       const phone = current.phone || current.id;
-      const res = await whapiService.sendReaction(phone, msg.zapiMessageId, emoji);
+      const res = await whapiService.sendReaction(phone, targetMsgId, emoji);
       if (res.sent) {
         updateDoc(doc(db, 'chat', current.id, 'mensagens', msg.id), {
           reaction: emoji,

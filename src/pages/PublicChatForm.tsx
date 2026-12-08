@@ -7,6 +7,16 @@ import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
 import { CheckCircle2, ClipboardList, Loader2, AlertTriangle, Wifi } from 'lucide-react';
 import {
+  addDoc,
+  arrayUnion,
+  collection,
+  doc,
+  getDoc,
+  increment,
+  setDoc,
+} from 'firebase/firestore';
+import { auth, db } from '@/config/firebase';
+import {
   PUBLIC_CHAT_FORM_ENDPOINT,
   type ChatFormFieldType,
 } from '@/config/chatFormTemplates';
@@ -52,26 +62,80 @@ export default function PublicChatForm() {
     setLoading(true);
     setErrorMsg(null);
 
-    fetch(`${PUBLIC_CHAT_FORM_ENDPOINT}?id=${encodeURIComponent(id)}`)
-      .then(async (resp) => {
+    const loadForm = async (): Promise<PublicFormConfig> => {
+      try {
+        const resp = await fetch(`${PUBLIC_CHAT_FORM_ENDPOINT}?id=${encodeURIComponent(id)}`);
         const data = (await resp.json().catch(() => null)) as
           | { ok?: boolean; form?: PublicFormConfig; error?: string }
           | null;
-        if (!resp.ok || !data?.ok || !data.form) {
-          throw new Error(data?.error || 'Formulário não encontrado ou expirado.');
+        if (resp.ok && data?.ok && data.form) {
+          return data.form;
         }
+        if (resp.status === 400 || resp.status === 410) {
+          throw new Error(data?.error || 'Formulário expirado ou inválido.');
+        }
+      } catch (fetchErr) {
+        if (
+          fetchErr instanceof Error &&
+          /expirado|inválido/i.test(fetchErr.message)
+        ) {
+          throw fetchErr;
+        }
+        // Fallback para leitura pública via Firestore quando publicChatForm ainda não estiver publicado
+      }
+
+      const publicSnap = await getDoc(doc(db, 'public_chat_forms', id)).catch(() => null);
+      if (publicSnap?.exists()) {
+        const d = publicSnap.data();
+        if (typeof d.expiresAtMs === 'number' && Date.now() > d.expiresAtMs) {
+          throw new Error('Este link de formulário expirou.');
+        }
+        return {
+          token: id,
+          templateKey: String(d.templateKey || 'personalizado'),
+          title: String(d.title || 'Formulário AVL Telecom'),
+          description: String(d.description || ''),
+          status: String(d.status || 'pending'),
+          fields: Array.isArray(d.fields) ? (d.fields as PublicFormField[]) : [],
+        };
+      }
+
+      const inviteSnap = await getDoc(doc(db, 'chat_form_invites', id)).catch(() => null);
+      if (inviteSnap?.exists()) {
+        const d = inviteSnap.data();
+        if (typeof d.expiresAtMs === 'number' && Date.now() > d.expiresAtMs) {
+          throw new Error('Este link de formulário expirou.');
+        }
+        return {
+          token: id,
+          templateKey: String(d.templateKey || 'personalizado'),
+          title: String(d.title || 'Formulário AVL Telecom'),
+          description: String(d.description || ''),
+          clientName: String(d.clientName || ''),
+          status: String(d.status || 'pending'),
+          fields: Array.isArray(d.fields) ? (d.fields as PublicFormField[]) : [],
+        };
+      }
+
+      throw new Error(
+        'Formulário não encontrado ou o endpoint publicChatForm ainda não foi publicado no Firebase Functions.'
+      );
+    };
+
+    loadForm()
+      .then((loaded) => {
         if (cancelled) return;
-        setFormConfig(data.form);
+        setFormConfig(loaded);
         const initial: Record<string, string> = {};
-        for (const f of data.form.fields || []) {
-          if (f.key === 'nome' && data.form.clientName && data.form.clientName !== 'Cliente WhatsApp') {
-            initial[f.key] = data.form.clientName;
+        for (const f of loaded.fields || []) {
+          if (f.key === 'nome' && loaded.clientName && loaded.clientName !== 'Cliente WhatsApp') {
+            initial[f.key] = loaded.clientName;
           } else {
             initial[f.key] = '';
           }
         }
         setValues(initial);
-        if (data.form.status === 'submitted') {
+        if (loaded.status === 'submitted') {
           setSubmittedOk(true);
         }
       })
@@ -131,21 +195,92 @@ export default function PublicChatForm() {
     setErrorMsg(null);
     setSubmitting(true);
     try {
-      const resp = await fetch(PUBLIC_CHAT_FORM_ENDPOINT, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id,
-          answers: values,
-        }),
-      });
-      const data = (await resp.json().catch(() => null)) as
-        | { ok?: boolean; error?: string }
-        | null;
-      if (!resp.ok || !data?.ok) {
-        throw new Error(data?.error || 'Não foi possível enviar suas respostas.');
+      let endpointHandled = false;
+      try {
+        const resp = await fetch(PUBLIC_CHAT_FORM_ENDPOINT, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id,
+            answers: values,
+          }),
+        });
+        const data = (await resp.json().catch(() => null)) as
+          | { ok?: boolean; error?: string }
+          | null;
+        if (resp.ok && data?.ok) {
+          endpointHandled = true;
+        } else if (resp.status === 400 || resp.status === 410) {
+          throw new Error(data?.error || 'Não foi possível enviar suas respostas.');
+        }
+      } catch (postErr) {
+        if (postErr instanceof Error && /obrigatório|expir/i.test(postErr.message)) {
+          throw postErr;
+        }
       }
-      setSubmittedOk(true);
+
+      if (!endpointHandled) {
+        // Fallback autenticado para testes locais no painel antes do deploy de publicChatForm
+        if (auth.currentUser) {
+          const inviteSnap = await getDoc(doc(db, 'chat_form_invites', id));
+          const inviteData = inviteSnap.exists() ? inviteSnap.data() : {};
+          const chatId = String(inviteData.chatId || '').trim();
+          const summaryLines = formConfig.fields
+            .map((f) => {
+              const v = String(values[f.key] || '').trim();
+              return v ? `*${f.label}:* ${v}` : '';
+            })
+            .filter(Boolean);
+          const senderDisplay =
+            String(values.nome || inviteData.clientName || 'Cliente').trim() || 'Cliente';
+
+          await Promise.all([
+            setDoc(
+              doc(db, 'chat_form_invites', id),
+              { status: 'submitted', answers: values, submittedAtMs: Date.now() },
+              { merge: true }
+            ),
+            setDoc(
+              doc(db, 'public_chat_forms', id),
+              { status: 'submitted', submittedAtMs: Date.now() },
+              { merge: true }
+            ),
+          ]);
+
+          if (chatId) {
+            await addDoc(collection(db, 'chat', chatId, 'mensagens'), {
+              user: senderDisplay,
+              content: [`✅ *Formulário Preenchido: ${formConfig.title}*`, '', ...summaryLines].join(
+                '\n'
+              ),
+              timestamp: new Date(),
+              isAdmin: false,
+              source: 'whatsapp',
+              zapiMessageId: null,
+            });
+            const autoTag = String(inviteData.autoTag || '').trim();
+            await setDoc(
+              doc(db, 'chat', chatId),
+              {
+                lastMessage: `📋 Formulário recebido: ${senderDisplay}`,
+                lastMessageTime: new Date(),
+                unreadCount: increment(1),
+                ...(autoTag ? { tags: arrayUnion(autoTag) } : {}),
+              },
+              { merge: true }
+            );
+          }
+          endpointHandled = true;
+        } else {
+          throw new Error(
+            'Não foi possível concluir o envio porque a Cloud Function "publicChatForm" ainda não foi publicada no Firebase.'
+          );
+        }
+      }
+
+      if (endpointHandled) {
+        setSubmittedOk(true);
+      }
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Erro ao enviar formulário.');
     } finally {
@@ -185,7 +320,7 @@ export default function PublicChatForm() {
             <CardContent className="p-8 text-center space-y-3">
               <AlertTriangle className="w-10 h-10 text-amber-400 mx-auto" />
               <h2 className="text-base font-bold text-white">Formulário indisponível</h2>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-400 leading-relaxed">
                 {errorMsg || 'Este link expirou ou não foi encontrado.'}
               </p>
             </CardContent>

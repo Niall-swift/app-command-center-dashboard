@@ -383,7 +383,7 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
           } opacity-0 pointer-events-none group-hover/bubble:opacity-100 group-hover/bubble:pointer-events-auto group-focus-within/bubble:opacity-100 group-focus-within/bubble:pointer-events-auto transition-opacity duration-150`}
         >
           <div className="flex items-center gap-0.5 px-1.5 py-1 rounded-full bg-popover/95 backdrop-blur-md border border-border shadow-xl whitespace-nowrap">
-          {message.zapiMessageId && !message.isPrivate && onReactMessage && (
+          {hasWhatsappId && !message.isPrivate && onReactMessage && (
             <>
               {QUICK_REACTIONS.map((emoji) => (
                 <button
@@ -853,6 +853,14 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
 
         {(message.source === 'whatsapp' || message.source === 'whatsapp_device') && (
           <span className="text-[8px] font-bold ml-0.5 opacity-80">WA</span>
+        )}
+        {message.replyQuoteWarning && (
+          <span
+            className="text-[9px] text-amber-300 ml-1"
+            title={`Aviso ao citar no WhatsApp: ${message.replyQuoteWarning}`}
+          >
+            ⚠️
+          </span>
         )}
       </div>
 

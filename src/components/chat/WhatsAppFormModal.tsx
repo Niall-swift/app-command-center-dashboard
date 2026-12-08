@@ -134,20 +134,36 @@ export const WhatsAppFormModal: React.FC<WhatsAppFormModalProps> = ({
         colSpan: f.colSpan || 2,
       }));
 
-      await setDoc(doc(db, 'chat_form_invites', token), {
-        token,
-        chatId,
-        clientName: clientName || 'Cliente',
-        templateKey,
-        title: title.trim() || activeTemplate.title,
-        description: description.trim() || activeTemplate.description,
-        autoTag: activeTemplate.autoTag || null,
-        fields: fieldsPayload,
-        status: 'pending',
-        createdAt: new Date(),
-        createdAtMs: Date.now(),
-        expiresAtMs: Date.now() + 7 * 24 * 60 * 60 * 1000,
-      });
+      const inviteTitle = title.trim() || activeTemplate.title;
+      const inviteDescription = description.trim() || activeTemplate.description;
+      const expiresAtMs = Date.now() + 7 * 24 * 60 * 60 * 1000;
+
+      await Promise.all([
+        setDoc(doc(db, 'chat_form_invites', token), {
+          token,
+          chatId,
+          clientName: clientName || 'Cliente',
+          templateKey,
+          title: inviteTitle,
+          description: inviteDescription,
+          autoTag: activeTemplate.autoTag || null,
+          fields: fieldsPayload,
+          status: 'pending',
+          createdAt: new Date(),
+          createdAtMs: Date.now(),
+          expiresAtMs,
+        }),
+        setDoc(doc(db, 'public_chat_forms', token), {
+          token,
+          templateKey,
+          title: inviteTitle,
+          description: inviteDescription,
+          fields: fieldsPayload,
+          status: 'pending',
+          createdAtMs: Date.now(),
+          expiresAtMs,
+        }),
+      ]);
 
       const origin =
         typeof window !== 'undefined' ? window.location.origin : 'https://avl-telecom.web.app';

@@ -833,9 +833,14 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
               className="mb-2 px-3 py-2 rounded-xl bg-secondary/75 border border-border border-l-4 border-l-primary flex items-center justify-between gap-2"
             >
               <div className="min-w-0">
-                <p className="text-[11px] font-bold text-primary flex items-center gap-1.5">
+                <p className="text-[11px] font-bold text-primary flex items-center gap-1.5 flex-wrap">
                   <Reply className="w-3 h-3 shrink-0" />
-                  Respondendo a {replyingTo.user}
+                  <span>Respondendo a {replyingTo.user}</span>
+                  {!replyingTo.zapiMessageId && (
+                    <span className="text-[9px] font-medium px-1.5 py-0.2 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30">
+                      Sem ID Z-API (só painel)
+                    </span>
+                  )}
                 </p>
                 <p className="text-xs text-muted-foreground truncate mt-0.5">
                   {replyingTo.content}

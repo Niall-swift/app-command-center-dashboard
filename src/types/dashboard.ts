@@ -37,6 +37,7 @@ export interface Message {
   senderPhone?: string | null;
   mentioned?: string[];
   mentionAll?: boolean;
+  replyQuoteWarning?: string | null;
   deliveryStatus?: 'SENDING' | 'SENT' | 'RECEIVED' | 'READ' | 'PLAYED' | 'FAILED';
   deliveryError?: string | null;
   reaction?: string | null;

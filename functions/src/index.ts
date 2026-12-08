@@ -678,7 +678,7 @@ export const onDashboardMessageSent = functions
 
       let zapiResp: any = null;
       let replyToZapiId = String(messageData.replyTo?.zapiMessageId || "").trim() || null;
-      if (!replyToZapiId && messageData.replyTo?.id) {
+      if (messageData.replyTo?.id) {
         const quotedDocSnap = await db
           .collection("chat")
           .doc(chatId)
@@ -688,8 +688,18 @@ export const onDashboardMessageSent = functions
           .catch(() => null);
         if (quotedDocSnap?.exists) {
           const qData = quotedDocSnap.data() || {};
-          replyToZapiId =
-            String(qData.zapiMessageId || qData.zapiZaapId || "").trim() || null;
+          if (!replyToZapiId) {
+            replyToZapiId =
+              String(qData.zapiMessageId || qData.zapiZaapId || "").trim() || null;
+          }
+          const quotedChatPhone = String(qData.zapiChatPhone || "").trim();
+          if (
+            !isGroupChat &&
+            quotedChatPhone &&
+            /^(\d{10,15}|.+@lid|.+@(c|s)\.whatsapp\.net)$/.test(quotedChatPhone)
+          ) {
+            targetRecipient = quotedChatPhone;
+          }
         }
       }
 
@@ -733,6 +743,9 @@ export const onDashboardMessageSent = functions
             zapiZaapId: zapiZaapId,
             deliveryStatus: "SENT",
             deliveryError: null,
+            replyQuoteWarning: zapiResp?._replyQuoteDropped
+              ? String(zapiResp?._replyQuoteError || "Z-API recusou citar a mensagem original")
+              : null,
             deliveryUpdatedAtMs: Date.now(),
           },
           { merge: true }
@@ -1106,8 +1119,24 @@ export const whatsappWebhook = functions.runWith({
       messageData.list_reply?.id ||
       messageData.button_reply?.id;
 
-    const incomingMsgId = String(messageData.messageId || messageData.id || "").trim();
-    const incomingZaapId = String(messageData.zaapId || "").trim();
+    const pickZapiStringId = (rawVal: unknown): string => {
+      if (!rawVal) return "";
+      if (typeof rawVal === "string") return rawVal.trim();
+      if (typeof rawVal === "object") {
+        const obj = rawVal as Record<string, unknown>;
+        return String(obj.id || obj._serialized || obj.messageId || "").trim();
+      }
+      return String(rawVal).trim();
+    };
+    const incomingMsgId =
+      pickZapiStringId(messageData.messageId) ||
+      pickZapiStringId(payload.messageId) ||
+      pickZapiStringId(messageData.key?.id) ||
+      pickZapiStringId(messageData.message?.key?.id) ||
+      pickZapiStringId(messageData.id) ||
+      pickZapiStringId(payload.id);
+    const incomingZaapId =
+      pickZapiStringId(messageData.zaapId) || pickZapiStringId(payload.zaapId);
 
     const isGroup =
       chatIdField.includes("@g.us") ||
@@ -1255,6 +1284,7 @@ export const whatsappWebhook = functions.runWith({
           senderPhone: rawParticipantPhone || null,
           lastMessagePrefix: !fromMe && participantLabel ? `${participantLabel}: ` : undefined,
           phoneValue: canonicalGroupId,
+          zapiChatPhone: canonicalGroupId,
         }
       );
 
@@ -1427,6 +1457,7 @@ export const whatsappWebhook = functions.runWith({
           replyTo: replyToPayload,
           chatLid: incomingChatLid || null,
           phoneValue: phoneToPersist,
+          zapiChatPhone: from || null,
         }
       );
       res.status(200).send("Synced from device");
@@ -1509,6 +1540,7 @@ export const whatsappWebhook = functions.runWith({
         replyTo: incomingReplyTo,
         chatLid: incomingChatLid || null,
         phoneValue: phoneToPersist,
+        zapiChatPhone: from || null,
       }
     );
 
@@ -1906,6 +1938,7 @@ interface DashboardMediaMeta {
   isGroup?: boolean;
   senderPhone?: string | null;
   lastMessagePrefix?: string;
+  zapiChatPhone?: string | null;
 }
 
 const GENERIC_CONTACT_NAMES = new Set([
@@ -2214,8 +2247,11 @@ async function extractWebhookReplyTo(
     messageData?.referenceMessageId ||
       messageData?.quotedMessageId ||
       messageData?.quotedMsgId ||
+      messageData?.contextInfo?.stanzaId ||
+      messageData?.message?.extendedTextMessage?.contextInfo?.stanzaId ||
       quotedObj?.messageId ||
       quotedObj?.stanzaId ||
+      (typeof quotedObj?.id === "string" ? quotedObj.id : "") ||
       ""
   ).trim();
   const quotedZaapId = String(
@@ -2348,6 +2384,9 @@ async function logMessageToDashboard(
     if (mediaMeta?.chatLid) {
       update.chatLid = mediaMeta.chatLid;
     }
+    if (mediaMeta?.zapiChatPhone && !isGroupChat) {
+      update.lastZapiPhone = mediaMeta.zapiChatPhone;
+    }
 
     if (mediaMeta?.avatarUrl && (!isAdmin || isGroupChat)) {
       update.avatar = mediaMeta.avatarUrl;
@@ -2436,6 +2475,7 @@ async function logMessageToDashboard(
       mediaDuration: mediaMeta?.duration ?? null,
       zapiMessageId: mediaMeta?.zapiMessageId || null,
       ...(mediaMeta?.zapiZaapId ? { zapiZaapId: mediaMeta.zapiZaapId } : {}),
+      ...(mediaMeta?.zapiChatPhone ? { zapiChatPhone: mediaMeta.zapiChatPhone } : {}),
       ...(mediaMeta?.replyTo ? { replyTo: mediaMeta.replyTo } : {}),
       ...(isAdmin ? { deliveryStatus: "SENT" } : {}),
     });
@@ -3435,15 +3475,28 @@ export const publicChatForm = functions
         const senderDisplay =
           cleanAnswers.nome || String(inviteData.clientName || "Cliente").trim() || "Cliente";
 
-        await inviteRef.set(
-          {
-            status: "submitted",
-            answers: cleanAnswers,
-            submittedAt: admin.firestore.FieldValue.serverTimestamp(),
-            submittedAtMs: Date.now(),
-          },
-          { merge: true }
-        );
+        await Promise.all([
+          inviteRef.set(
+            {
+              status: "submitted",
+              answers: cleanAnswers,
+              submittedAt: admin.firestore.FieldValue.serverTimestamp(),
+              submittedAtMs: Date.now(),
+            },
+            { merge: true }
+          ),
+          db
+            .collection("public_chat_forms")
+            .doc(formId)
+            .set(
+              {
+                status: "submitted",
+                submittedAtMs: Date.now(),
+              },
+              { merge: true }
+            )
+            .catch(() => undefined),
+        ]);
 
         const formattedSummary = [
           `✅ *Formulário Preenchido: ${formTitle}*`,

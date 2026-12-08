@@ -1,6 +1,7 @@
 import React from 'react';
 import { format, isToday, isYesterday } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
+import { Reply } from 'lucide-react';
 import type { Message } from '@/types/dashboard';
 import { ChatMessageContent } from './ChatMessageContent';
 
@@ -74,10 +75,23 @@ const ChatMessageBubbleInner: React.FC<ChatMessageBubbleProps> = ({
         data-msg-id={message.id}
         data-zapi-id={message.zapiMessageId || undefined}
         data-zaap-id={message.zapiZaapId || undefined}
-        className={`relative flex ${message.fromMe ? 'justify-end' : 'justify-start'} ${
-          message.isPrivate ? 'my-2.5' : isGroupedWithPrev ? 'mt-1' : 'mt-3'
-        } ${message.reaction ? 'mb-4' : ''}`}
+        className={`group/msg relative flex items-center gap-1.5 ${
+          message.fromMe ? 'justify-end' : 'justify-start'
+        } ${message.isPrivate ? 'my-2.5' : isGroupedWithPrev ? 'mt-1' : 'mt-3'} ${
+          message.reaction ? 'mb-4' : ''
+        }`}
       >
+        {message.fromMe && !message.isPrivate && !message.deletedForEveryone && (
+          <button
+            type="button"
+            onClick={() => onReplyMessage(message)}
+            title="Responder / citar esta mensagem"
+            className="opacity-0 group-hover/msg:opacity-100 focus:opacity-100 transition-opacity h-7 w-7 rounded-full bg-card/90 hover:bg-secondary border border-border/70 text-muted-foreground hover:text-foreground flex items-center justify-center shadow-xs shrink-0"
+          >
+            <Reply className="w-3.5 h-3.5" />
+          </button>
+        )}
+
         <div
           className={`group/bubble max-w-[84%] sm:max-w-[74%] rounded-2xl px-3.5 py-2.5 shadow-sm relative transition-shadow duration-150 ${
             isHighlighted ? 'ring-2 ring-amber-400 ring-offset-2 ring-offset-background' : ''
@@ -115,6 +129,17 @@ const ChatMessageBubbleInner: React.FC<ChatMessageBubbleProps> = ({
             onScrollToMessage={onScrollToMessage}
           />
         </div>
+
+        {!message.fromMe && !message.isPrivate && !message.deletedForEveryone && (
+          <button
+            type="button"
+            onClick={() => onReplyMessage(message)}
+            title="Responder / citar esta mensagem"
+            className="opacity-35 group-hover/msg:opacity-100 focus:opacity-100 transition-opacity h-7 w-7 rounded-full bg-card/90 hover:bg-secondary border border-border/70 text-muted-foreground hover:text-foreground flex items-center justify-center shadow-xs shrink-0"
+          >
+            <Reply className="w-3.5 h-3.5" />
+          </button>
+        )}
       </div>
     </div>
   );

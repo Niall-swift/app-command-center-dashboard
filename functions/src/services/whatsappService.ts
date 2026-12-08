@@ -126,7 +126,7 @@ export class WhatsAppService {
           if (retryErr) {
             throw new Error(`Z-API erro em ${endpoint}: ${retryErr}`);
           }
-          return { ...(retryResp.data || {}), _replyQuoteDropped: true };
+          return { ...(retryResp.data || {}), _replyQuoteDropped: true, _replyQuoteError: bodyError };
         }
         throw new Error(`Z-API erro em ${endpoint}: ${bodyError}`);
       }
@@ -149,7 +149,7 @@ export class WhatsAppService {
           if (retryErr) {
             throw new Error(`Z-API erro em ${endpoint}: ${retryErr}`);
           }
-          return { ...(retryResp.data || {}), _replyQuoteDropped: true };
+          return { ...(retryResp.data || {}), _replyQuoteDropped: true, _replyQuoteError: errPayload.slice(0, 220) };
         }
       }
       throw error;
