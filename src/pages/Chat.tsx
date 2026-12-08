@@ -876,7 +876,13 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
 
         const currentReply = replyingToRef.current;
         if (currentReply && !isPrivate) {
-          messageDoc.replyTo = currentReply;
+          messageDoc.replyTo = {
+            id: currentReply.id,
+            zapiMessageId: currentReply.zapiMessageId ?? null,
+            user: currentReply.user || 'Mensagem',
+            content: currentReply.content || '',
+            ...(currentReply.mediaType ? { mediaType: currentReply.mediaType } : {}),
+          };
         }
         if (!isPrivate && Array.isArray(options?.mentioned) && options.mentioned.length > 0) {
           messageDoc.mentioned = options.mentioned;
@@ -898,8 +904,13 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
 
         setReplyingTo(null);
         return true;
-      } catch {
-        toast({ title: 'Erro ao enviar mensagem', variant: 'destructive' });
+      } catch (err) {
+        console.error('Erro ao enviar mensagem:', err);
+        toast({
+          title: 'Erro ao enviar mensagem',
+          description: err instanceof Error ? err.message : undefined,
+          variant: 'destructive',
+        });
         return false;
       }
     },
@@ -1254,7 +1265,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
       zapiMessageId: msg.zapiMessageId || msg.zapiZaapId || null,
       user: msg.fromMe ? 'Você' : selectedClientRef.current?.isGroup ? msg.user : selectedClientRef.current?.name || msg.user,
       content: snippet.slice(0, 140),
-      mediaType: msg.mediaType,
+      ...(msg.mediaType ? { mediaType: msg.mediaType } : {}),
     });
     composerRef.current?.exitPrivateMode();
     setTimeout(() => composerRef.current?.focus(), 40);

@@ -28,6 +28,7 @@ const app = initializeApp(firebaseConfig);
 let firestoreInstance: Firestore;
 try {
   firestoreInstance = initializeFirestore(app, {
+    ignoreUndefinedProperties: true,
     localCache: persistentLocalCache({
       tabManager: persistentMultipleTabManager(),
     }),
