@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
-import { httpsCallable } from 'firebase/functions';
 import {
   AlertTriangle,
   BarChart3,
@@ -36,7 +35,7 @@ import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { db, functions } from '@/config/firebase';
+import { db } from '@/config/firebase';
 import { useNetworkMonitor } from '@/contexts/NetworkMonitorContext';
 import { ispfyService } from '@/services/ispfy/ispfyService';
 import { smartOltService } from '@/services/smartolt/smartOltService';
@@ -297,36 +296,35 @@ export default function ISPFYInteligencia() {
     }
     setCreatingLead(true);
     try {
-      const fn = httpsCallable<
-        Record<string, unknown>,
-        { success?: boolean; created?: { id?: string; message?: string } }
-      >(functions, 'ispfyToolActions');
-      const res = await fn({
-        action: 'create_lead_client',
-        openInstallTicket: openInstallOs,
-        ticketAssunto: 'Instalação de Novo Assinante (Viabilidade CTO)',
-        ticketDescricao: `Instalação gerada pela Central de Inteligência AVL. Endereço: ${leadRua}, ${leadNumero} - ${leadBairro} (${leadCidade}).`,
-        payload: {
+      const res = await ispfyService.createNovoCliente(
+        {
           nome_razao: leadNome.trim(),
           cpf_cnpj: leadCpf.replace(/\D/g, ''),
-          telefone_celular: leadPhone.replace(/\D/g, ''),
-          cep: cepQuery.replace(/\D/g, ''),
-          endereco: leadRua.trim(),
-          numero: leadNumero.trim() || 'S/N',
-          bairro: leadBairro.trim(),
+          fone_whatsapp: leadPhone.replace(/\D/g, ''),
+          fone_celular: leadPhone.replace(/\D/g, ''),
+          endereco_cobranca_cep: cepQuery.replace(/\D/g, ''),
+          endereco_cobranca_rua: leadRua.trim(),
+          ...(leadNumero.trim() ? { endereco_cobranca_numero: leadNumero.trim() } : {}),
+          endereco_cobranca_bairro: leadBairro.trim(),
           cidade: leadCidade.trim(),
+          tem_parceria: 'n',
         },
-      });
+        {
+          openInstallTicket: openInstallOs,
+          ticketAssunto: 'Instalação de Novo Assinante (Viabilidade CTO)',
+          ticketDescricao: `Instalação gerada pela Central de Inteligência AVL. Endereço: ${leadRua}, ${leadNumero} - ${leadBairro} (${leadCidade}).`,
+        }
+      );
 
-      if (!res.data?.success) {
-        toast.error(res.data?.created?.message || 'Não foi possível criar o assinante no ISPFY.');
+      if (!res.success) {
+        toast.error(res.message || 'Não foi possível criar o assinante no ISPFY.');
         return;
       }
 
-      const newId = res.data.created?.id;
+      const newId = res.id;
       toast.success(
         `Novo assinante criado no ISPFY${newId ? ` (#${newId})` : ''}!${
-          openInstallOs ? ' O.S. de instalação aberta.' : ''
+          res.ticketId ? ` O.S. #${res.ticketId} aberta.` : openInstallOs ? ' O.S. de instalação solicitada.' : ''
         }`
       );
 

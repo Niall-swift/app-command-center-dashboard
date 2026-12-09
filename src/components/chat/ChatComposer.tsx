@@ -127,6 +127,14 @@ interface ChatComposerProps {
   onSuggestAiReply: () => Promise<string | null>;
   onMicError: () => void;
   onOpenFormModal?: () => void;
+  visibleTools?: {
+    privateNote?: boolean;
+    attach?: boolean;
+    emoji?: boolean;
+    slash?: boolean;
+    ai?: boolean;
+    form?: boolean;
+  };
 }
 
 const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
@@ -150,9 +158,16 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
       onSuggestAiReply,
       onMicError,
       onOpenFormModal,
+      visibleTools,
     },
     ref
   ) => {
+    const showPrivateNoteBtn = visibleTools?.privateNote ?? true;
+    const showAttachBtn = visibleTools?.attach ?? true;
+    const showEmojiBtn = visibleTools?.emoji ?? true;
+    const showSlashBtn = visibleTools?.slash ?? true;
+    const showAiBtn = visibleTools?.ai ?? true;
+    const showFormBtn = visibleTools?.form ?? true;
     const [draft, setDraft] = useState('');
     const [caretPos, setCaretPos] = useState(0);
     const [isPrivateMode, setIsPrivateMode] = useState(false);
@@ -920,72 +935,80 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
           </div>
         ) : (
           <div className="flex items-end gap-1.5 sm:gap-2 bg-secondary/40 p-2 rounded-2xl border border-border focus-within:border-primary/50 focus-within:bg-secondary/60 transition-all shadow-inner">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className={`h-10 w-10 rounded-xl shrink-0 transition-colors ${
-                isPrivateMode
-                  ? 'text-amber-500 bg-amber-500/15 hover:bg-amber-500/20'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-              onClick={() => setIsPrivateMode((prev) => !prev)}
-              title={
-                isPrivateMode
-                  ? 'Modo Nota Interna Ativo (não vai para o WhatsApp)'
-                  : 'Alternar para Nota Interna da equipe'
-              }
-            >
-              {isPrivateMode ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
-            </Button>
+            {showPrivateNoteBtn && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className={`h-10 w-10 rounded-xl shrink-0 transition-colors ${
+                  isPrivateMode
+                    ? 'text-amber-500 bg-amber-500/15 hover:bg-amber-500/20'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+                onClick={() => setIsPrivateMode((prev) => !prev)}
+                title={
+                  isPrivateMode
+                    ? 'Modo Nota Interna Ativo (não vai para o WhatsApp)'
+                    : 'Alternar para Nota Interna da equipe'
+                }
+              >
+                {isPrivateMode ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
+              </Button>
+            )}
 
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              disabled={uploadingMedia}
-              className={`h-10 w-10 rounded-xl shrink-0 transition-colors ${
-                showAttachMenu
-                  ? 'text-primary bg-primary/10'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-              onClick={() => {
-                setShowAttachMenu((prev) => !prev);
-                setShowEmojiPicker(false);
-              }}
-              title="Anexar foto, vídeo, documento ou áudio"
-            >
-              <Paperclip className="w-4 h-4" />
-            </Button>
+            {showAttachBtn && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                disabled={uploadingMedia}
+                className={`h-10 w-10 rounded-xl shrink-0 transition-colors ${
+                  showAttachMenu
+                    ? 'text-primary bg-primary/10'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+                onClick={() => {
+                  setShowAttachMenu((prev) => !prev);
+                  setShowEmojiPicker(false);
+                }}
+                title="Anexar foto, vídeo, documento ou áudio"
+              >
+                <Paperclip className="w-4 h-4" />
+              </Button>
+            )}
 
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className={`hidden sm:inline-flex h-10 w-10 rounded-xl shrink-0 transition-colors ${
-                showEmojiPicker
-                  ? 'text-primary bg-primary/10'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-              onClick={() => {
-                setShowEmojiPicker((prev) => !prev);
-                setShowAttachMenu(false);
-              }}
-              title="Inserir emoji"
-            >
-              <Smile className="w-4 h-4" />
-            </Button>
+            {showEmojiBtn && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className={`hidden sm:inline-flex h-10 w-10 rounded-xl shrink-0 transition-colors ${
+                  showEmojiPicker
+                    ? 'text-primary bg-primary/10'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+                onClick={() => {
+                  setShowEmojiPicker((prev) => !prev);
+                  setShowAttachMenu(false);
+                }}
+                title="Inserir emoji"
+              >
+                <Smile className="w-4 h-4" />
+              </Button>
+            )}
 
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="h-10 w-10 rounded-xl shrink-0 text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors"
-              onClick={() => openMacrosManager(undefined)}
-              title="Mensagens rápidas (/) — cadastrar, editar ou inserir"
-            >
-              <Slash className="w-4 h-4" />
-            </Button>
+            {showSlashBtn && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-10 w-10 rounded-xl shrink-0 text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors"
+                onClick={() => openMacrosManager(undefined)}
+                title="Mensagens rápidas (/) — cadastrar, editar ou inserir"
+              >
+                <Slash className="w-4 h-4" />
+              </Button>
+            )}
 
             {isGroupChat && (
               <Button
@@ -1000,7 +1023,7 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
               </Button>
             )}
 
-            {onOpenFormModal && (
+            {onOpenFormModal && showFormBtn && (
               <Button
                 type="button"
                 variant="ghost"
@@ -1013,21 +1036,23 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
               </Button>
             )}
 
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              disabled={suggestingAi || uploadingMedia}
-              className="h-10 w-10 rounded-xl shrink-0 text-indigo-500 hover:bg-indigo-500/10"
-              onClick={() => void handleAiClick()}
-              title="Copiloto IA (Groq): sugerir resposta com base na conversa"
-            >
-              {suggestingAi ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Sparkles className="w-4 h-4" />
-              )}
-            </Button>
+            {showAiBtn && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                disabled={suggestingAi || uploadingMedia}
+                className="h-10 w-10 rounded-xl shrink-0 text-indigo-500 hover:bg-indigo-500/10"
+                onClick={() => void handleAiClick()}
+                title="Copiloto IA (Groq): sugerir resposta com base na conversa"
+              >
+                {suggestingAi ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Sparkles className="w-4 h-4" />
+                )}
+              </Button>
+            )}
 
             <textarea
               ref={textareaRef}

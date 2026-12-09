@@ -55,11 +55,13 @@ import {
   SlidersHorizontal,
   Check,
   X,
+  UserPlus,
 } from 'lucide-react';
 import { ispfyService } from '@/services/ispfy/ispfyService';
 import { whapiService } from '@/services/whapi/whapiService';
 import { sendInvoicePdfToWhatsApp } from '@/utils/invoicePdfGenerator';
 import { formatInvoiceDueDateBr } from '@/utils/invoiceHelpers';
+import type { ChatFormSubmissionMeta } from '@/types/dashboard';
 import type {
   ISPFYBandwidthSummary30d,
   ISPFYClienteData,
@@ -99,6 +101,8 @@ interface ClientInfoCardProps {
   attendantSlot?: React.ReactNode;
   quickRepliesSlot?: React.ReactNode;
   onCloseMobile?: () => void;
+  latestFormSubmission?: ChatFormSubmissionMeta | null;
+  onOpenCreateIspfyClient?: () => void;
 }
 
 const GENERIC_POINT_LABELS = new Set([
@@ -210,6 +214,8 @@ function ClientInfoCardInner({
   attendantSlot,
   quickRepliesSlot,
   onCloseMobile,
+  latestFormSubmission,
+  onOpenCreateIspfyClient,
 }: ClientInfoCardProps) {
   const navigate = useNavigate();
   const { canAccessRoute } = useAuth();
@@ -266,7 +272,7 @@ function ClientInfoCardInner({
           const data = snap.data();
           setActiveTags(normalizeChatTags(data.tags));
           setAiEnabled(Boolean(data.aiEnabled));
-          const linked = data.ispfy_id || data.ixc_id || null;
+          const linked = data.ispfy_id || data.ispfyClientId || data.ixc_id || null;
           setSavedIspfyId(linked ? String(linked) : null);
           setSavedOnuId(data.smartolt_onu_id ? String(data.smartolt_onu_id) : null);
         } else {
@@ -919,7 +925,18 @@ function ClientInfoCardInner({
       }
     };
     window.addEventListener('ispfy-client-updated', handler);
-    return () => window.removeEventListener('ispfy-client-updated', handler);
+    const createdHandler = (event: Event) => {
+      const custom = event as CustomEvent<{ chatId?: string }>;
+      if (!custom.detail?.chatId || custom.detail.chatId === clientId) {
+        client360Cache.delete(clientId);
+        setRefreshTick((t) => t + 1);
+      }
+    };
+    window.addEventListener('ispfy-client-created', createdHandler);
+    return () => {
+      window.removeEventListener('ispfy-client-updated', handler);
+      window.removeEventListener('ispfy-client-created', createdHandler);
+    };
   }, [clientId, ispfyData?.id, onIspfyClientResolved]);
 
   const { current: currentInvoices, future: futureInvoices } = useMemo(
@@ -936,9 +953,8 @@ function ClientInfoCardInner({
   const widgetNodes: Record<ChatSidebarWidgetId, React.ReactNode> = {
     josue_ai: (
       <Card
-        className={`bg-card shadow-sm border overflow-hidden transition-all duration-200 ${
-          aiEnabled ? 'border-indigo-500/40 ring-1 ring-indigo-500/20' : 'border-border'
-        }`}
+        className={`bg-card shadow-sm border overflow-hidden transition-all duration-200 ${aiEnabled ? 'border-indigo-500/40 ring-1 ring-indigo-500/20' : 'border-border'
+          }`}
       >
         <div
           className={`h-1 w-full ${aiEnabled ? 'bg-indigo-600 animate-pulse' : 'bg-transparent'}`}
@@ -947,11 +963,10 @@ function ClientInfoCardInner({
           <div className="flex items-center justify-between gap-2.5">
             <div className="flex items-center gap-2.5 min-w-0">
               <div
-                className={`p-2 rounded-xl transition-all shrink-0 ${
-                  aiEnabled
-                    ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/30'
-                    : 'bg-muted text-muted-foreground'
-                }`}
+                className={`p-2 rounded-xl transition-all shrink-0 ${aiEnabled
+                  ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/30'
+                  : 'bg-muted text-muted-foreground'
+                  }`}
               >
                 <Bot className="w-4 h-4" />
               </div>
@@ -1013,11 +1028,10 @@ function ClientInfoCardInner({
                   <Badge
                     key={tag.id}
                     variant="outline"
-                    className={`cursor-pointer transition-all border px-2 py-0.5 text-[10px] rounded-full font-semibold inline-flex items-center gap-1.5 ${
-                      isActive
-                        ? `${tag.badgeClass} shadow-xs`
-                        : 'bg-muted/40 text-muted-foreground border-border/60 hover:border-border'
-                    }`}
+                    className={`cursor-pointer transition-all border px-2 py-0.5 text-[10px] rounded-full font-semibold inline-flex items-center gap-1.5 ${isActive
+                      ? `${tag.badgeClass} shadow-xs`
+                      : 'bg-muted/40 text-muted-foreground border-border/60 hover:border-border'
+                      }`}
                     onClick={() => void toggleTag(tag.id)}
                   >
                     <span className={`w-2 h-2 rounded-full shrink-0 ${tag.dotClass}`} />
@@ -1040,11 +1054,10 @@ function ClientInfoCardInner({
                   <Badge
                     key={tag.id}
                     variant="outline"
-                    className={`cursor-pointer transition-all border px-2 py-0.5 text-[10px] rounded-full font-semibold inline-flex items-center gap-1.5 ${
-                      isActive
-                        ? `${tag.badgeClass} shadow-xs`
-                        : 'bg-muted/40 text-muted-foreground border-border/60 hover:border-border'
-                    }`}
+                    className={`cursor-pointer transition-all border px-2 py-0.5 text-[10px] rounded-full font-semibold inline-flex items-center gap-1.5 ${isActive
+                      ? `${tag.badgeClass} shadow-xs`
+                      : 'bg-muted/40 text-muted-foreground border-border/60 hover:border-border'
+                      }`}
                     onClick={() => void toggleTag(tag.id)}
                   >
                     <span className={`w-2 h-2 rounded-full shrink-0 ${tag.dotClass}`} />
@@ -1239,8 +1252,36 @@ function ClientInfoCardInner({
                 Número <span className="font-mono font-semibold">{destinationPhone}</span> não
                 encontrado automaticamente no ISPFY.
               </p>
+              {latestFormSubmission &&
+                latestFormSubmission.ispfyStatus !== 'registered' &&
+                !latestFormSubmission.ispfyRegisteredClientId &&
+                !latestFormSubmission.ispfyClientId && (
+                  <div className="mx-2 p-2 rounded-lg border border-emerald-500/35 bg-emerald-500/10 text-left space-y-1">
+                    <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                      <ClipboardList className="w-3.5 h-3.5 shrink-0" />
+                      Formulário recebido — pronto para cadastrar
+                    </p>
+                    <p className="text-[10px] text-muted-foreground truncate">
+                      {latestFormSubmission.answers?.nome || clientName}
+                      {latestFormSubmission.answers?.plano
+                        ? ` • ${latestFormSubmission.answers.plano}`
+                        : ''}
+                    </p>
+                  </div>
+                )}
               {!showManualSearch && (
-                <div className="px-2">
+                <div className="px-2 space-y-1.5">
+                  {onOpenCreateIspfyClient && (
+                    <Button
+                      variant="default"
+                      size="sm"
+                      className="w-full text-[11px] h-8 gap-1.5 font-bold"
+                      onClick={onOpenCreateIspfyClient}
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      Cadastrar Cliente no ISPFY
+                    </Button>
+                  )}
                   <Button
                     variant="outline"
                     size="sm"
@@ -1529,25 +1570,25 @@ function ClientInfoCardInner({
                 const boxClass = isOverdue
                   ? 'bg-rose-500/8 border-rose-500/30'
                   : isCurrentMonth
-                  ? 'bg-primary/5 border-primary/25'
-                  : 'bg-secondary/40 border-border/70';
+                    ? 'bg-primary/5 border-primary/25'
+                    : 'bg-secondary/40 border-border/70';
                 const dateTextClass = isOverdue
                   ? 'text-rose-600 dark:text-rose-300'
                   : isCurrentMonth
-                  ? 'text-primary'
-                  : 'text-foreground';
+                    ? 'text-primary'
+                    : 'text-foreground';
                 const periodLabel = isOverdue
                   ? 'Vencida'
                   : isCurrentMonth
-                  ? 'Mês atual'
-                  : periodTag === 'next_month'
-                  ? 'Próx. mês'
-                  : monthYearLabel;
+                    ? 'Mês atual'
+                    : periodTag === 'next_month'
+                      ? 'Próx. mês'
+                      : monthYearLabel;
                 const badgeClass = isOverdue
                   ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30'
                   : isCurrentMonth
-                  ? 'bg-primary/15 text-primary border-primary/30'
-                  : 'bg-muted text-muted-foreground border-border/70';
+                    ? 'bg-primary/15 text-primary border-primary/30'
+                    : 'bg-muted text-muted-foreground border-border/70';
 
                 return (
                   <div

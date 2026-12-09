@@ -32,8 +32,6 @@ import {
 import { useToast } from '@/hooks/use-toast';
 import { Loader2, UserPlus, Wifi, Sparkles } from 'lucide-react';
 import { motion } from 'framer-motion';
-import { httpsCallable } from 'firebase/functions';
-import { functions } from '@/config/firebase';
 import { ispfyService } from '@/services/ispfy/ispfyService';
 import type { UserDetails } from '@/types/dashboard';
 
@@ -64,8 +62,8 @@ type ISPFYFormData = z.infer<typeof ispfySchema>;
 
 interface IspfyCityOption {
   id: string;
-  razao: string;
-  nome_fantasia: string;
+  nome: string;
+  uf?: string;
 }
 
 export default function ISPFYPreRegistrationForm({
@@ -101,18 +99,15 @@ export default function ISPFYPreRegistrationForm({
     if (!isOpen || cities.length > 0) return;
     setLoadingCities(true);
     ispfyService
-      .getFiliais()
+      .getCidades()
       .then((rows) => {
         setCities(rows || []);
         if (rows?.length && !form.getValues('cidade_id')) {
-          const match = rows.find((c) =>
-            (c.nome_fantasia || c.razao || '')
-              .toLowerCase()
-              .includes((userDetails.city || '').toLowerCase())
-          );
+          const target = (userDetails.city || '').toLowerCase();
+          const match = rows.find((c) => c.nome.toLowerCase().includes(target));
           if (match) {
             form.setValue('cidade_id', String(match.id));
-            form.setValue('cidade', match.nome_fantasia || match.razao || userDetails.city || '');
+            form.setValue('cidade', match.uf ? `${match.nome} - ${match.uf}` : match.nome);
           }
         }
       })
@@ -128,52 +123,41 @@ export default function ISPFYPreRegistrationForm({
       const phoneDigits = data.telefone.replace(/\D/g, '');
       const cepDigits = data.cep.replace(/\D/g, '');
 
+      const obsText =
+        data.observacoes?.trim() ||
+        `Lead convertido da solicitação #${requestId} via AVL Command Center`;
+      const ticketDesc = data.observacoes?.trim()
+        ? `Instalação para ${data.nome} — ${data.endereco}, ${data.bairro} (${data.cidade}). Obs: ${data.observacoes}`
+        : `Instalação para ${data.nome} — ${data.endereco}, ${data.bairro} (${data.cidade}).`;
+
       const payload: Record<string, unknown> = {
         nome_razao: data.nome.trim(),
-        razao: data.nome.trim(),
-        nome: data.nome.trim(),
-        tipo_pessoa: data.tipo_pessoa,
         cpf_cnpj: cpfDigits,
-        cnpj_cpf: cpfDigits,
         fone_whatsapp: phoneDigits,
         fone_celular: phoneDigits,
         email: data.email || undefined,
-        endereco: data.endereco.trim(),
-        bairro: data.bairro.trim(),
-        cep: cepDigits,
+        endereco_cobranca_rua: data.endereco.trim(),
+        endereco_cobranca_bairro: data.bairro.trim(),
+        endereco_cobranca_cep: cepDigits,
         cidade: data.cidade.trim(),
-        ...(data.cidade_id ? { id_cidade: data.cidade_id } : {}),
-        observacao:
-          data.observacoes?.trim() ||
-          `Lead convertido da solicitação #${requestId} via AVL Command Center`,
+        ...(data.cidade_id ? { endereco_cobranca_id_cidade: data.cidade_id } : {}),
+        tem_parceria: 'n',
+        obs: obsText,
       };
 
-      const actionFn = httpsCallable<
-        Record<string, unknown>,
-        {
-          success?: boolean;
-          created?: { id?: string; message?: string };
-          ticketResult?: { id?: string };
-        }
-      >(functions, 'ispfyToolActions');
-      const res = await actionFn({
-        action: 'create_lead_client',
-        payload,
+      const result = await ispfyService.createNovoCliente(payload, {
         openInstallTicket: data.abrir_os_instalacao,
         ticketAssunto: data.assunto_os?.trim() || 'Instalação de Novo Assinante',
-        ticketDescricao: data.observacoes?.trim()
-          ? `Instalação para ${data.nome} — ${data.endereco}, ${data.bairro} (${data.cidade}). Obs: ${data.observacoes}`
-          : `Instalação para ${data.nome} — ${data.endereco}, ${data.bairro} (${data.cidade}).`,
+        ticketDescricao: ticketDesc,
       });
 
-      const result = res.data;
-      if (!result?.success) {
-        throw new Error(result?.created?.message || 'Erro ao cadastrar cliente no ISPFY.');
+      if (!result.success) {
+        throw new Error(result.message || 'Erro ao cadastrar cliente no ISPFY.');
       }
 
-      const clientIdLabel = result.created?.id ? ` (ID #${result.created.id})` : '';
-      const ticketLabel = result.ticketResult?.id
-        ? ` e O.S. de instalação #${result.ticketResult.id} aberta`
+      const clientIdLabel = result.id ? ` (ID #${result.id})` : '';
+      const ticketLabel = result.ticketId
+        ? ` e O.S. de instalação #${result.ticketId} aberta`
         : '';
 
       toast({
@@ -369,7 +353,10 @@ export default function ISPFYPreRegistrationForm({
                             field.onChange(val);
                             const found = cities.find((c) => String(c.id) === val);
                             if (found) {
-                              form.setValue('cidade', found.nome_fantasia || found.razao || '');
+                              form.setValue(
+                                'cidade',
+                                found.uf ? `${found.nome} - ${found.uf}` : found.nome
+                              );
                             }
                           }}
                         >
@@ -383,9 +370,10 @@ export default function ISPFYPreRegistrationForm({
                             </SelectTrigger>
                           </FormControl>
                           <SelectContent>
-                            {cities.map((c) => (
+                            {cities.slice(0, 120).map((c) => (
                               <SelectItem key={c.id} value={String(c.id)}>
-                                {c.nome_fantasia || c.razao}
+                                {c.nome}
+                                {c.uf ? ` - ${c.uf}` : ''}
                               </SelectItem>
                             ))}
                           </SelectContent>

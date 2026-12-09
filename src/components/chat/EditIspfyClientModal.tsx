@@ -24,6 +24,7 @@ import {
   Save,
   Search,
   UserCog,
+  UserPlus,
 } from 'lucide-react';
 
 interface EditIspfyClientModalProps {
@@ -34,6 +35,7 @@ interface EditIspfyClientModalProps {
   chatName?: string;
   onClientUpdated?: (updatedClient: ISPFYClienteData) => void;
   onOpenLinkSidebar?: () => void;
+  onOpenCreateClient?: () => void;
 }
 
 interface EditFormState {
@@ -73,6 +75,7 @@ export const EditIspfyClientModal: React.FC<EditIspfyClientModalProps> = ({
   chatPhone,
   onClientUpdated,
   onOpenLinkSidebar,
+  onOpenCreateClient,
 }) => {
   const [form, setForm] = useState<EditFormState>(() => buildInitialForm(ispfyClient));
   const [freshClient, setFreshClient] = useState<ISPFYClienteData | null>(ispfyClient);
@@ -275,11 +278,26 @@ export const EditIspfyClientModal: React.FC<EditIspfyClientModalProps> = ({
                 Abra o painel lateral direito e vincule o contato ao assinante do ISPFY para editar o cadastro diretamente por aqui.
               </p>
             </div>
-            <div className="flex items-center justify-center gap-2 pt-2">
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+              {onOpenCreateClient && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    onOpenChange(false);
+                    onOpenCreateClient();
+                  }}
+                  className="gap-1.5"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  Cadastrar Novo Cliente no ISPFY
+                </Button>
+              )}
               {onOpenLinkSidebar && (
                 <Button
                   type="button"
                   size="sm"
+                  variant={onOpenCreateClient ? 'secondary' : 'default'}
                   onClick={() => {
                     onOpenChange(false);
                     onOpenLinkSidebar();

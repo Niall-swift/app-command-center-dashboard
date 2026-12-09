@@ -105,6 +105,97 @@ export function buildPhoneVariants(rawPhone: string): string[] {
 }
 
 /**
+ * Serializa campos em `multipart/form-data` RFC 7578 compatível com rotas TOOL do ISPFY (PHP $_POST).
+ */
+export function serializeMultipartFormData(fields: Record<string, unknown>): {
+  body: Buffer;
+  contentType: string;
+} {
+  const boundary = `----AVLFormBoundary${Date.now().toString(36)}${Math.random()
+    .toString(36)
+    .slice(2, 10)}`;
+  const chunks: string[] = [];
+
+  for (const [key, rawValue] of Object.entries(fields || {})) {
+    if (rawValue === undefined || rawValue === null) continue;
+    const strVal = String(rawValue);
+    if (!strVal) continue;
+    const safeKey = key.replace(/["\r\n]/g, "");
+    chunks.push(
+      `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="${safeKey}"\r\n\r\n` +
+        `${strVal}\r\n`
+    );
+  }
+  chunks.push(`--${boundary}--\r\n`);
+
+  return {
+    body: Buffer.from(chunks.join(""), "utf8"),
+    contentType: `multipart/form-data; boundary=${boundary}`,
+  };
+}
+
+function stripIspfyHtml(text: unknown): string {
+  return String(text || "")
+    .replace(/<br\s*\/?>/gi, ", ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function parseIspfyCreateResponse(rawData: any): {
+  isError: boolean;
+  id?: string;
+  errorMessage?: string;
+} {
+  if (rawData === null || rawData === undefined) {
+    return { isError: false };
+  }
+
+  let parsed = rawData;
+  if (typeof rawData === "string") {
+    const trimmed = rawData.trim();
+    if (!trimmed) return { isError: false };
+    if (/^\d+$/.test(trimmed)) {
+      return { isError: false, id: trimmed };
+    }
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      const idMatch = trimmed.match(/"id"\s*:\s*"?(\d+)"?/i);
+      if (idMatch?.[1]) {
+        return { isError: false, id: idMatch[1] };
+      }
+      if (/erro|error|obrigat|inval|inválid|already|existe/i.test(trimmed)) {
+        return { isError: true, errorMessage: stripIspfyHtml(trimmed) };
+      }
+      return { isError: false };
+    }
+  }
+
+  if (typeof parsed === "number" && Number.isFinite(parsed) && parsed > 0) {
+    return { isError: false, id: String(parsed) };
+  }
+
+  if (parsed && typeof parsed === "object") {
+    if (parsed.type === "error" || parsed.status === "error" || parsed.error) {
+      return {
+        isError: true,
+        errorMessage:
+          stripIspfyHtml(parsed.message || parsed.error || parsed.msg) ||
+          "Erro retornado pelo ISPFY.",
+      };
+    }
+    const foundId = parsed.id ?? parsed.dados?.id ?? parsed.data?.id ?? parsed.cliente?.id;
+    if (foundId !== undefined && foundId !== null && String(foundId).trim()) {
+      return { isError: false, id: String(foundId).trim() };
+    }
+  }
+
+  return { isError: false };
+}
+
+/**
  * Cliente unificado da API ISPFY para todas as Firebase Cloud Functions.
  * Suporta rotas Object (/api/object/*), Tools (/api/tool/*), Parceiros e SVA.
  */
@@ -584,25 +675,340 @@ export class IspfyBackendService {
     }
   }
 
-  /** Cadastra um novo cliente (com coordenadas e abertura opcional de ticket). */
+  /** Lista cidades cadastradas em `/api/object/cidade` (necessário para `endereco_cobranca_id_cidade`). */
+  async listarCidades(): Promise<Array<{ id: string; nome: string; uf?: string; cep?: string }>> {
+    try {
+      const rows = await this.fetchObject<Record<string, any>>("/cidade", { limit: -1 }, 15000);
+      if (rows.length > 0) {
+        return rows
+          .map((r) => ({
+            id: String(r?.id ?? "").trim(),
+            nome: String(r?.nome || r?.cidade || r?.descricao || r?.nome_fantasia || r?.razao || "").trim(),
+            uf: String(r?.uf || r?.estado || "").trim() || undefined,
+            cep: String(r?.cep || "").trim() || undefined,
+          }))
+          .filter((c) => c.id && c.nome);
+      }
+    } catch {
+      // fallback paginado abaixo
+    }
+
+    const fallbackRows = await this.fetchAllObject<Record<string, any>>("/cidade", {}, 500, 12);
+    return fallbackRows
+      .map((r) => ({
+        id: String(r?.id ?? "").trim(),
+        nome: String(r?.nome || r?.cidade || r?.descricao || r?.nome_fantasia || r?.razao || "").trim(),
+        uf: String(r?.uf || r?.estado || "").trim() || undefined,
+        cep: String(r?.cep || "").trim() || undefined,
+      }))
+      .filter((c) => c.id && c.nome);
+  }
+
+  /** Resolve o ID numérico da cidade no ISPFY a partir do nome (e UF opcional). */
+  async resolverIdCidade(cityOrId?: string, uf?: string): Promise<string | undefined> {
+    const raw = String(cityOrId || "").trim();
+    if (!raw) return undefined;
+    if (/^\d+$/.test(raw)) return raw;
+
+    const cleanName = raw.replace(/\s*[-/]\s*[A-Za-z]{2}$/, "").trim();
+    const ufMatch = raw.match(/[-/]\s*([A-Za-z]{2})$/);
+    const targetUf = normalizeTextKey(uf || ufMatch?.[1] || "");
+    const targetKey = normalizeTextKey(cleanName || raw);
+    if (!targetKey) return undefined;
+
+    const pickMatch = (cidades: Array<{ id: string; nome: string; uf?: string }>) => {
+      const exactWithUf = targetUf
+        ? cidades.find((c) => normalizeTextKey(c.nome) === targetKey && normalizeTextKey(c.uf) === targetUf)
+        : undefined;
+      if (exactWithUf) return exactWithUf.id;
+
+      const exact = cidades.find((c) => normalizeTextKey(c.nome) === targetKey);
+      if (exact) return exact.id;
+
+      const partialWithUf = targetUf
+        ? cidades.find(
+            (c) =>
+              normalizeTextKey(c.uf) === targetUf &&
+              (normalizeTextKey(c.nome).includes(targetKey) || targetKey.includes(normalizeTextKey(c.nome)))
+          )
+        : undefined;
+      if (partialWithUf) return partialWithUf.id;
+
+      const partial = cidades.find(
+        (c) =>
+          normalizeTextKey(c.nome).includes(targetKey) || targetKey.includes(normalizeTextKey(c.nome))
+      );
+      return partial?.id;
+    };
+
+    try {
+      const searched = await this.fetchObject<Record<string, any>>(
+        "/cidade",
+        { search: cleanName, limit: 30 },
+        10000
+      );
+      const parsedSearch = searched
+        .map((r) => ({
+          id: String(r?.id ?? "").trim(),
+          nome: String(r?.nome || r?.cidade || r?.descricao || "").trim(),
+          uf: String(r?.uf || r?.estado || "").trim() || undefined,
+        }))
+        .filter((c) => c.id && c.nome);
+      const foundInSearch = pickMatch(parsedSearch);
+      if (foundInSearch) return foundInSearch;
+    } catch {
+      // ignora erro de filtro search e tenta listagem completa
+    }
+
+    const allCities = await this.listarCidades().catch(() => []);
+    return pickMatch(allCities);
+  }
+
+  /**
+   * Cadastra um novo cliente conforme documentação oficial `POST /api/tool/cliente/novo` (multipart/form-data).
+   * Resolve `endereco_cobranca_id_cidade` automaticamente quando informado o nome da cidade e
+   * faz sincronização opcional (best-effort) de WhatsApp/E-mail após a criação.
+   */
   async criarNovoCliente(
     payload: Record<string, any>
-  ): Promise<{ success: boolean; id?: string; message: string }> {
+  ): Promise<{
+    success: boolean;
+    id?: string;
+    cityIdResolved?: string;
+    ticketOpened?: boolean;
+    message: string;
+  }> {
     try {
-      const resp = await this.http.post("/api/tool/cliente/novo", payload);
-      const id = resp.data?.id ? String(resp.data.id) : undefined;
-      if (resp.data?.type === "error") {
-        return { success: false, message: resp.data?.message || "Erro ao cadastrar." };
+      const nomeRazao = String(
+        payload.nome_razao || payload.razao || payload.nome || ""
+      ).trim();
+      const cpfCnpj = String(
+        payload.cpf_cnpj || payload.cnpj_cpf || payload.cpf || ""
+      ).trim();
+      const rua = String(
+        payload.endereco_cobranca_rua || payload.rua || payload.endereco || ""
+      ).trim();
+      const bairro = String(
+        payload.endereco_cobranca_bairro || payload.bairro || ""
+      ).trim();
+      const rawNumero = String(
+        payload.endereco_cobranca_numero || payload.numero || ""
+      ).trim();
+      const cepDigits = normalizeDigits(
+        String(payload.endereco_cobranca_cep || payload.cep || "")
+      );
+      const rawComplemento = String(
+        payload.endereco_cobranca_complemento ||
+          payload.complemento ||
+          payload.referencia ||
+          ""
+      ).trim();
+
+      let numero = "";
+      let complemento = rawComplemento;
+      if (rawNumero) {
+        if (/^\d+$/.test(rawNumero)) {
+          numero = rawNumero;
+        } else {
+          const digitsMatch = rawNumero.match(/\d+/);
+          numero = digitsMatch?.[0] || "";
+          const extra = numero ? rawNumero.replace(numero, "").trim() : rawNumero;
+          complemento = [rawComplemento, extra].filter(Boolean).join(" • ");
+        }
       }
+
+      let idCidade = String(
+        payload.endereco_cobranca_id_cidade ||
+          payload.id_cidade ||
+          payload.cidade_id ||
+          ""
+      ).trim();
+
+      if (!idCidade || !/^\d+$/.test(idCidade)) {
+        const cidadeText = String(
+          payload.cidade || payload.endereco_cobranca_cidade || idCidade || ""
+        ).trim();
+        const ufText = String(payload.uf || payload.estado || "").trim();
+        if (cidadeText) {
+          idCidade = (await this.resolverIdCidade(cidadeText, ufText)) || "";
+        }
+      }
+
+      const missing: string[] = [];
+      if (!nomeRazao) missing.push("Nome/Razão Social (nome_razao)");
+      if (!cpfCnpj) missing.push("CPF/CNPJ (cpf_cnpj)");
+      if (!idCidade) missing.push("Cidade ISPFY (endereco_cobranca_id_cidade)");
+      if (!rua) missing.push("Rua/Logradouro (endereco_cobranca_rua)");
+      if (!bairro) missing.push("Bairro (endereco_cobranca_bairro)");
+
+      if (missing.length > 0) {
+        return {
+          success: false,
+          message: `Campos obrigatórios ausentes para cadastrar no ISPFY: ${missing.join(", ")}.`,
+        };
+      }
+      if (rua.length <= 4) {
+        return {
+          success: false,
+          message: "Informe um endereço de rua com mais de 4 caracteres.",
+        };
+      }
+      if (bairro.length <= 4) {
+        return {
+          success: false,
+          message: "Informe o bairro com mais de 4 caracteres.",
+        };
+      }
+
+      const todaySpIso = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "America/Sao_Paulo",
+      }).format(new Date());
+      const rawDataCadastro = String(payload.data_cadastro || "").trim();
+      const dataCadastro = /^\d{4}-\d{2}-\d{2}$/.test(rawDataCadastro)
+        ? rawDataCadastro
+        : todaySpIso;
+      const rawDob = String(payload.data_nascimento_fundacao || "").trim();
+
+      const ticketText = String(payload.abrir_ticket || "").trim();
+      const formFields: Record<string, string> = {
+        nome_razao: nomeRazao,
+        cpf_cnpj: normalizeDigits(cpfCnpj) || cpfCnpj,
+        endereco_cobranca_id_cidade: idCidade,
+        endereco_cobranca_rua: rua,
+        endereco_cobranca_bairro: bairro,
+        data_cadastro: dataCadastro,
+        tem_parceria: payload.tem_parceria === "s" ? "s" : "n",
+      };
+
+      const optionalPairs: Array<[string, unknown]> = [
+        ["fantasia_apelido", payload.fantasia_apelido],
+        ["rg_ie", payload.rg_ie],
+        ["data_nascimento_fundacao", /^\d{4}-\d{2}-\d{2}$/.test(rawDob) ? rawDob : undefined],
+        ["endereco_cobranca_cep", cepDigits.length === 8 ? cepDigits : undefined],
+        ["endereco_cobranca_numero", numero || undefined],
+        ["endereco_cobranca_complemento", complemento || undefined],
+        ["endereco_cobranca_latitude", payload.endereco_cobranca_latitude || payload.latitude],
+        ["endereco_cobranca_longitude", payload.endereco_cobranca_longitude || payload.longitude],
+      ];
+
+      for (const [k, v] of optionalPairs) {
+        const str = v !== undefined && v !== null ? String(v).trim() : "";
+        if (str) formFields[k] = str;
+      }
+
+      const sendNovoCliente = async (fieldsToSend: Record<string, string>) => {
+        const { body, contentType } = serializeMultipartFormData(fieldsToSend);
+        return this.http.post("/api/tool/cliente/novo", body, {
+          headers: {
+            "Content-Type": contentType,
+            Token: this.token,
+          },
+          timeout: 25000,
+          validateStatus: () => true,
+        });
+      };
+
+      // Tenta primeiro cadastrar o cliente sem `abrir_ticket` embutido (evita HTTP 500 se o ISPFY não tiver tópico padrão)
+      let resp = await sendNovoCliente(formFields);
+      let parsed = parseIspfyCreateResponse(resp.data);
+      let ticketOpenedInline = false;
+
+      if (ticketText && resp.status < 400 && !parsed.isError) {
+        ticketOpenedInline = false;
+      }
+
+      if (resp.status >= 400 || parsed.isError) {
+        return {
+          success: false,
+          cityIdResolved: idCidade,
+          message:
+            parsed.errorMessage ||
+            stripIspfyHtml(resp.data?.message || resp.data) ||
+            `ISPFY recusou o cadastro (HTTP ${resp.status}).`,
+        };
+      }
+
+      const createdId = parsed.id;
+
+      // Sincronização opcional pós-cadastro (o endpoint /tool/cliente/novo não aceita telefone/email na doc)
+      if (createdId) {
+        const rawPhone = normalizeDigits(
+          String(
+            payload.fone_whatsapp ||
+              payload.fone_celular ||
+              payload.telefone ||
+              payload.telefone_celular ||
+              payload.contato ||
+              ""
+          )
+        );
+        const localPhone =
+          rawPhone.startsWith("55") && rawPhone.length >= 12 ? rawPhone.slice(2) : rawPhone;
+        const email = String(payload.email || "").trim();
+        const obs = String(payload.obs || payload.observacao || "").trim();
+
+        const extraPatch: Record<string, string> = {};
+        if (localPhone) {
+          extraPatch.fone_whatsapp = localPhone;
+          extraPatch.fone_celular = localPhone;
+        }
+        if (email) extraPatch.email = email;
+        if (obs) extraPatch.obs = obs;
+
+        if (Object.keys(extraPatch).length > 0) {
+          await this.putObject(`/cliente/${createdId}`, extraPatch).catch(() => undefined);
+        }
+        if (localPhone) {
+          await this.postObject("/cliente/contato", {
+            id_cliente: createdId,
+            contato: localPhone,
+            tipo_contato: "c",
+            pode_enviar_mensagem: "s",
+          }).catch(() => undefined);
+        }
+
+        if (ticketText && !ticketOpenedInline) {
+          let topicId = String(payload.id_topico || "").trim();
+          if (!topicId) {
+            try {
+              const topics = await this.fetchObject<Record<string, any>>(
+                "/suporte/topico",
+                { limit: 50 },
+                10000
+              );
+              const preferred =
+                topics.find((t) => String(t?.topico_padrao) === "1") ||
+                topics.find((t) => /COMERCIAL|INSTALA/i.test(String(t?.setor || "") + " " + String(t?.titulo || ""))) ||
+                topics[0];
+              if (preferred?.id) topicId = String(preferred.id);
+            } catch {
+              topicId = "2";
+            }
+          }
+          await this.criarTicket({
+            id_cliente: createdId,
+            id_topico: topicId || undefined,
+            requisicao: ticketText,
+          }).catch(() => undefined);
+          ticketOpenedInline = true;
+        }
+      }
+
       return {
         success: true,
-        id,
-        message: id ? `Cliente #${id} cadastrado no ISPFY!` : "Cliente cadastrado no ISPFY!",
+        id: createdId,
+        cityIdResolved: idCidade,
+        ticketOpened: ticketOpenedInline,
+        message: createdId
+          ? `Cliente #${createdId} cadastrado com sucesso no ISPFY!`
+          : "Cliente cadastrado com sucesso no ISPFY!",
       };
     } catch (err: any) {
       return {
         success: false,
-        message: err?.response?.data?.message || err?.message || "Erro ao cadastrar cliente.",
+        message:
+          stripIspfyHtml(err?.response?.data?.message || err?.response?.data || err?.message) ||
+          "Erro ao cadastrar cliente no ISPFY.",
       };
     }
   }

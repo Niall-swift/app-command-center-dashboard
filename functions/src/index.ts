@@ -1,7 +1,7 @@
 import * as functions from "firebase-functions/v1";
 import * as admin from "firebase-admin";
 import {ClientData, WelcomeMessageLog} from "./types";
-import { IspfyBackendService } from "./ispfyBackendService";
+import { IspfyBackendService, serializeMultipartFormData } from "./ispfyBackendService";
 import { runJosueChat } from "./aiProxy";
 import { AiService } from "./services/aiService";
 import { WhatsAppService } from "./services/whatsappService";
@@ -3225,13 +3225,40 @@ export const ispfyProxy = functions.https.onRequest(async (req, res) => {
 
     url = `${ISPFY_HOST}${path}`;
     console.log(`[ISPFY Proxy] Encaminhando ${req.method} para ${url}`, { query: req.query });
+
+    const incomingContentType = String(req.headers["content-type"] || "").toLowerCase();
+    const isMultipartIncoming = incomingContentType.startsWith("multipart/form-data");
+    const isFormDataToolPost =
+      req.method === "POST" &&
+      (path === "/api/tool/cliente/novo" ||
+        path === "/api/tool/assinante/liberar" ||
+        path === "/api/tool/assinante/ticket" ||
+        path === "/api/tool/assinante/plano/teste");
+
+    let forwardData: any = req.body;
+    let forwardContentType = "application/json";
+
+    if (isMultipartIncoming && req.rawBody) {
+      forwardData = req.rawBody;
+      forwardContentType = String(req.headers["content-type"]);
+    } else if (
+      isFormDataToolPost &&
+      req.body &&
+      typeof req.body === "object" &&
+      !Buffer.isBuffer(req.body)
+    ) {
+      const serialized = serializeMultipartFormData(req.body as Record<string, unknown>);
+      forwardData = serialized.body;
+      forwardContentType = serialized.contentType;
+    }
+
     const response = await axios({
       method: req.method,
       url: url,
       params: req.query,
-      data: req.body,
+      data: forwardData,
       headers: {
-        "Content-Type": "application/json",
+        "Content-Type": forwardContentType,
         "Token": ISPFY_TOKEN,
       },
       httpsAgent: new https.Agent({
@@ -3514,22 +3541,74 @@ export const publicChatForm = functions
           ...summaryLines,
         ].join("\n");
 
+        const submittedAtMs = Date.now();
+        let registrationId: string | null = null;
+
+        if (inviteData.templateKey === "instalacao") {
+          const regRef = await db
+            .collection("registrations")
+            .add({
+              name: senderDisplay,
+              cpf: cleanAnswers.cpfCnpj || "",
+              phone: cleanAnswers.telefone || chatId,
+              email: cleanAnswers.email || "",
+              cep: cleanAnswers.cep || "",
+              address: [cleanAnswers.rua, cleanAnswers.numero].filter(Boolean).join(", "),
+              bairro: cleanAnswers.bairro || "",
+              city: cleanAnswers.cidade || "",
+              reference: cleanAnswers.referencia || "",
+              plan: cleanAnswers.plano || "",
+              dueDate: cleanAnswers.vencimento || "",
+              wifiName: cleanAnswers.wifiNome || "",
+              wifiPassword: cleanAnswers.wifiSenha || "",
+              preferredTime: cleanAnswers.melhorHorario || "",
+              notes: cleanAnswers.observacoes || "",
+              chatId,
+              formId,
+              source: "whatsapp_form",
+              status: "pending",
+              createdAt: admin.firestore.FieldValue.serverTimestamp(),
+            })
+            .catch(() => null);
+          registrationId = regRef?.id || null;
+        }
+
+        let createdMessageId: string | null = null;
         if (chatId) {
           const chatRef = db.collection("chat").doc(chatId);
-          await chatRef.collection("mensagens").add({
+          const formSubmissionMeta = {
+            formId,
+            registrationId,
+            templateKey: String(inviteData.templateKey || "personalizado"),
+            title: formTitle,
+            answers: cleanAnswers,
+            submittedAtMs,
+            ispfyStatus: "pending",
+            ispfyClientId: null,
+          };
+
+          const msgRef = await chatRef.collection("mensagens").add({
             user: senderDisplay,
             content: formattedSummary,
             timestamp: admin.firestore.FieldValue.serverTimestamp(),
             isAdmin: false,
             source: "whatsapp",
             zapiMessageId: null,
+            messageType: "form_submission",
+            formSubmission: formSubmissionMeta,
           });
+          createdMessageId = msgRef.id;
 
           const chatPatch: Record<string, unknown> = {
             lastMessage: `📋 Formulário recebido: ${senderDisplay}`,
             lastMessageTime: admin.firestore.FieldValue.serverTimestamp(),
             unreadCount: admin.firestore.FieldValue.increment(1),
             updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            latestFormSubmission: {
+              ...formSubmissionMeta,
+              messageId: createdMessageId,
+              ispfyRegisteredClientId: null,
+            },
           };
 
           const autoTag = String(inviteData.autoTag || "").trim();
@@ -3539,28 +3618,15 @@ export const publicChatForm = functions
           await chatRef.set(chatPatch, { merge: true });
         }
 
-        if (inviteData.templateKey === "instalacao") {
-          await db
-            .collection("registrations")
-            .add({
-              name: senderDisplay,
-              cpf: cleanAnswers.cpfCnpj || "",
-              phone: cleanAnswers.telefone || chatId,
-              cep: cleanAnswers.cep || "",
-              address: [cleanAnswers.rua, cleanAnswers.numero].filter(Boolean).join(", "),
-              bairro: cleanAnswers.bairro || "",
-              reference: cleanAnswers.referencia || "",
-              plan: cleanAnswers.plano || "",
-              dueDate: cleanAnswers.vencimento || "",
-              wifiName: cleanAnswers.wifiNome || "",
-              wifiPassword: cleanAnswers.wifiSenha || "",
-              preferredTime: cleanAnswers.melhorHorario || "",
-              notes: cleanAnswers.observacoes || "",
-              chatId,
-              source: "whatsapp_form",
-              status: "pending",
-              createdAt: admin.firestore.FieldValue.serverTimestamp(),
-            })
+        if (createdMessageId || registrationId) {
+          await inviteRef
+            .set(
+              {
+                messageId: createdMessageId,
+                registrationId,
+              },
+              { merge: true }
+            )
             .catch(() => undefined);
         }
 

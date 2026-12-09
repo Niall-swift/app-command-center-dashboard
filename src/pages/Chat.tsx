@@ -33,8 +33,11 @@ import {
   Check,
   UserCheck,
   UserCog,
+  UserPlus,
   Users,
   SlidersHorizontal,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import PredefinedMessages from '@/components/PredefinedMessages';
@@ -52,6 +55,18 @@ import {
 } from '@/components/chat/ChatComposer';
 import { EditIspfyClientModal } from '@/components/chat/EditIspfyClientModal';
 import { WhatsAppFormModal } from '@/components/chat/WhatsAppFormModal';
+import {
+  NewClientISPFYDialog,
+  type NewClientISPFYSeed,
+  type NewClientFormSubmissionContext,
+} from '@/components/ispfy/explorer/NewClientISPFYDialog';
+import {
+  extractFormSeedFromMessage,
+  extractFormSeedFromSubmissionMeta,
+  isFormSubmissionMessage,
+} from '@/utils/chatFormIspfyHelper';
+import { ChatWorkspaceCustomizerDialog } from '@/components/chat/ChatWorkspaceCustomizerDialog';
+import { useChatWorkspacePrefs } from '@/hooks/useChatWorkspacePrefs';
 import {
   CHAT_CLASSIFICATION_TAGS,
   normalizeChatTags,
@@ -211,11 +226,30 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
   const [chatFilter, setChatFilter] = useState<
     'all' | 'unread' | 'groups' | 'ai' | ChatClassificationTagId
   >('all');
+  const {
+    prefs: workspacePrefs,
+    updatePrefs: updateWorkspacePrefs,
+    applyPreset: applyWorkspacePreset,
+    resetPrefs: resetWorkspacePrefs,
+  } = useChatWorkspacePrefs();
+  const [showWorkspaceCustomizer, setShowWorkspaceCustomizer] = useState(false);
+
   const [suggestingAi, setSuggestingAi] = useState(false);
   const [showClientInfo, setShowClientInfo] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1280 : true
+    typeof window !== 'undefined'
+      ? window.innerWidth >= 1280 && workspacePrefs.openRightPanelByDefault
+      : true
   );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || window.innerWidth < 1280) return;
+    setShowClientInfo(workspacePrefs.openRightPanelByDefault);
+  }, [workspacePrefs.openRightPanelByDefault]);
   const [showEditIspfyModal, setShowEditIspfyModal] = useState(false);
+  const [showNewIspfyModal, setShowNewIspfyModal] = useState(false);
+  const [newIspfySeed, setNewIspfySeed] = useState<NewClientISPFYSeed | null>(null);
+  const [newIspfyFormContext, setNewIspfyFormContext] =
+    useState<NewClientFormSubmissionContext | null>(null);
   const [showFormModal, setShowFormModal] = useState(false);
   const [groupParticipantsByChatId, setGroupParticipantsByChatId] = useState<
     Record<string, GroupMentionCandidate[]>
@@ -427,6 +461,11 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
               customNameLocked: Boolean(data.customNameLocked),
               whatsappName: data.whatsappName ? String(data.whatsappName) : undefined,
               isGroup: isGroupDoc,
+              ispfyClientId:
+                data.ispfy_id || data.ispfyClientId
+                  ? String(data.ispfy_id || data.ispfyClientId)
+                  : null,
+              latestFormSubmission: data.latestFormSubmission || null,
             };
           })
           .sort((a, b) => b.lastMessageTime.getTime() - a.lastMessageTime.getTime());
@@ -473,7 +512,9 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
         updated.protocol !== selectedClient.protocol ||
         updated.name !== selectedClient.name ||
         updated.customNameLocked !== selectedClient.customNameLocked ||
-        updated.whatsappName !== selectedClient.whatsappName)
+        updated.whatsappName !== selectedClient.whatsappName ||
+        updated.ispfyClientId !== selectedClient.ispfyClientId ||
+        updated.latestFormSubmission !== selectedClient.latestFormSubmission)
     ) {
       setSelectedClient(updated);
     }
@@ -657,6 +698,8 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
           editedAt: data.editedAt?.toDate?.() || null,
           deletedForEveryone: Boolean(data.deletedForEveryone),
           replyTo: data.replyTo || null,
+          messageType: data.messageType || undefined,
+          formSubmission: data.formSubmission || null,
         };
       });
 
@@ -1755,6 +1798,93 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
     setShowClientInfo(false);
   }, []);
 
+  const pendingFormEntry = useMemo(() => {
+    if (!selectedClient || selectedClient.isGroup) return null;
+    const latest = selectedClient.latestFormSubmission;
+    if (
+      latest &&
+      latest.ispfyStatus !== 'registered' &&
+      !latest.ispfyRegisteredClientId &&
+      !latest.ispfyClientId
+    ) {
+      return {
+        seed: extractFormSeedFromSubmissionMeta(latest, {
+          nome: isGenericChatName(selectedClient.name) ? '' : selectedClient.name,
+          telefone: selectedClient.phone || selectedClient.id,
+        }),
+        context: {
+          chatId: selectedClient.id,
+          messageId: latest.messageId || undefined,
+          formId: latest.formId,
+          registrationId: latest.registrationId || undefined,
+          templateKey: latest.templateKey,
+        } satisfies NewClientFormSubmissionContext,
+        title: latest.title,
+      };
+    }
+
+    for (let i = currentMessages.length - 1; i >= 0; i--) {
+      const m = currentMessages[i];
+      if (m.fromMe || m.isPrivate || m.deletedForEveryone) continue;
+      if (!isFormSubmissionMessage(m)) continue;
+      if (m.formSubmission?.ispfyStatus === 'registered' || m.formSubmission?.ispfyClientId) {
+        return null;
+      }
+      return {
+        seed: extractFormSeedFromMessage(m, {
+          nome: isGenericChatName(selectedClient.name) ? '' : selectedClient.name,
+          telefone: selectedClient.phone || selectedClient.id,
+        }),
+        context: {
+          chatId: selectedClient.id,
+          messageId: m.id,
+          formId: m.formSubmission?.formId,
+          registrationId: m.formSubmission?.registrationId || undefined,
+          templateKey: m.formSubmission?.templateKey || 'instalacao',
+        } satisfies NewClientFormSubmissionContext,
+        title: m.formSubmission?.title || 'Formulário Recebido',
+      };
+    }
+    return null;
+  }, [selectedClient, currentMessages]);
+
+  const handleOpenCreateIspfyFromMessage = useCallback(
+    (msg: Message) => {
+      if (!selectedClient) return;
+      const seed = extractFormSeedFromMessage(msg, {
+        nome: isGenericChatName(selectedClient.name) ? '' : selectedClient.name,
+        telefone: selectedClient.phone || selectedClient.id,
+      });
+      setNewIspfySeed(seed);
+      setNewIspfyFormContext({
+        chatId: selectedClient.id,
+        messageId: msg.id,
+        formId: msg.formSubmission?.formId,
+        registrationId: msg.formSubmission?.registrationId || undefined,
+        templateKey: msg.formSubmission?.templateKey || 'instalacao',
+      });
+      setShowNewIspfyModal(true);
+    },
+    [selectedClient]
+  );
+
+  const handleOpenCreateIspfyFromChat = useCallback(() => {
+    if (!selectedClient) return;
+    if (pendingFormEntry) {
+      setNewIspfySeed(pendingFormEntry.seed);
+      setNewIspfyFormContext(pendingFormEntry.context);
+    } else {
+      setNewIspfySeed({
+        nome: isGenericChatName(selectedClient.name) ? '' : selectedClient.name,
+        telefone: selectedClient.phone || selectedClient.id,
+      });
+      setNewIspfyFormContext({
+        chatId: selectedClient.id,
+      });
+    }
+    setShowNewIspfyModal(true);
+  }, [selectedClient, pendingFormEntry]);
+
   const attendantSlot = useMemo(
     () => <AttendantCard onSendMessage={handleSendMessage} />,
     [handleSendMessage]
@@ -1776,8 +1906,19 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
       <div className="flex h-[calc(100vh-148px)] md:h-[calc(100vh-112px)] overflow-hidden gap-3 relative">
         {/* Coluna Esquerda — Lista de Conversas WhatsApp */}
         <div
-          className={`w-full lg:w-80 shrink-0 ${selectedClient ? 'hidden lg:flex' : 'flex'
-            } flex-col bg-card rounded-2xl shadow-sm border border-border/80 overflow-hidden`}
+          className={`w-full shrink-0 ${
+            workspacePrefs.listWidth === 'compact'
+              ? 'lg:w-64'
+              : workspacePrefs.listWidth === 'wide'
+              ? 'lg:w-96'
+              : 'lg:w-80'
+          } ${
+            selectedClient
+              ? workspacePrefs.focusMode
+                ? 'hidden'
+                : 'hidden lg:flex'
+              : 'flex'
+          } flex-col bg-card rounded-2xl shadow-sm border border-border/80 overflow-hidden`}
         >
           <div className="px-3.5 pt-3.5 pb-3 border-b border-border/60 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -1941,6 +2082,27 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
 
                       <button
                         type="button"
+                        onClick={() => setShowWorkspaceCustomizer(true)}
+                        className="w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl hover:bg-secondary/70 text-left transition-colors"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-7 h-7 rounded-lg bg-primary/15 text-primary flex items-center justify-center shrink-0">
+                            <SlidersHorizontal className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-foreground leading-tight">
+                              Personalizar Tela do Chat
+                            </p>
+                            <p className="text-[10px] text-muted-foreground">
+                              Modo limpo, colunas, fonte e botões
+                            </p>
+                          </div>
+                        </div>
+                        <span className="text-[10px] font-medium text-primary">Abrir</span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() => setShowDebugPanel(!showDebugPanel)}
                         className="w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl hover:bg-secondary/70 text-left transition-colors"
                       >
@@ -1993,51 +2155,53 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
               )}
             </div>
 
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5">
-              {(
-                [
-                  { id: 'all', label: 'Todos' },
-                  { id: 'unread', label: 'Não lidos' },
-                  {
-                    id: 'groups',
-                    label: groupsCount > 0 ? `Grupos (${groupsCount})` : 'Grupos',
-                  },
-                  { id: 'ai', label: 'IA' },
-                ] as const
-              ).map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setChatFilter(f.id)}
-                  className={`px-2.5 py-1 rounded-full text-[10px] font-semibold transition-colors border shrink-0 ${
-                    chatFilter === f.id
-                      ? 'bg-primary text-primary-foreground border-primary'
-                      : 'bg-secondary/50 text-muted-foreground border-border/60 hover:text-foreground'
-                  }`}
-                >
-                  {f.label}
-                </button>
-              ))}
-              {CHAT_CLASSIFICATION_TAGS.map((tag) => {
-                const active = chatFilter === tag.id;
-                return (
+            {workspacePrefs.showTagFilterBar && (
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5">
+                {(
+                  [
+                    { id: 'all', label: 'Todos' },
+                    { id: 'unread', label: 'Não lidos' },
+                    {
+                      id: 'groups',
+                      label: groupsCount > 0 ? `Grupos (${groupsCount})` : 'Grupos',
+                    },
+                    { id: 'ai', label: 'IA' },
+                  ] as const
+                ).map((f) => (
                   <button
-                    key={tag.id}
+                    key={f.id}
                     type="button"
-                    onClick={() => setChatFilter(active ? 'all' : tag.id)}
-                    title={tag.label}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-semibold transition-colors border shrink-0 ${
-                      active
-                        ? tag.filterActiveClass
+                    onClick={() => setChatFilter(f.id)}
+                    className={`px-2.5 py-1 rounded-full text-[10px] font-semibold transition-colors border shrink-0 ${
+                      chatFilter === f.id
+                        ? 'bg-primary text-primary-foreground border-primary'
                         : 'bg-secondary/50 text-muted-foreground border-border/60 hover:text-foreground'
                     }`}
                   >
-                    <span className={`w-2 h-2 rounded-full shrink-0 ${tag.dotClass}`} />
-                    {tag.label}
+                    {f.label}
                   </button>
-                );
-              })}
-            </div>
+                ))}
+                {CHAT_CLASSIFICATION_TAGS.map((tag) => {
+                  const active = chatFilter === tag.id;
+                  return (
+                    <button
+                      key={tag.id}
+                      type="button"
+                      onClick={() => setChatFilter(active ? 'all' : tag.id)}
+                      title={tag.label}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-semibold transition-colors border shrink-0 ${
+                        active
+                          ? tag.filterActiveClass
+                          : 'bg-secondary/50 text-muted-foreground border-border/60 hover:text-foreground'
+                      }`}
+                    >
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${tag.dotClass}`} />
+                      {tag.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="flex-1 overflow-y-auto custom-scrollbar p-2 space-y-1">
@@ -2078,6 +2242,9 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                   client={client}
                   isSelected={selectedClient?.id === client.id}
                   onSelect={handleClientSelect}
+                  compact={workspacePrefs.compactList}
+                  showAvatar={workspacePrefs.showListAvatars}
+                  showTags={workspacePrefs.showListTags}
                 />
               ))
             )}
@@ -2136,7 +2303,9 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                     variant="ghost"
                     size="icon"
                     onClick={() => setSelectedClient(null)}
-                    className="lg:hidden h-8 w-8 rounded-lg shrink-0 text-muted-foreground hover:text-foreground"
+                    className={`${
+                      workspacePrefs.focusMode ? 'inline-flex' : 'lg:hidden'
+                    } h-8 w-8 rounded-lg shrink-0 text-muted-foreground hover:text-foreground`}
                     title="Voltar para lista de conversas"
                   >
                     <ArrowLeft className="w-4 h-4" />
@@ -2302,7 +2471,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0">
-                  {!selectedClient.isGroup && (
+                  {!selectedClient.isGroup && workspacePrefs.headerActions.cadastro && (
                     <Button
                       variant="outline"
                       size="sm"
@@ -2322,7 +2491,9 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                       <span className="hidden sm:inline">Cadastro</span>
                     </Button>
                   )}
-                  {!selectedClient.isGroup && canAccessRoute('/ispfy/nova-os') && (
+                  {!selectedClient.isGroup &&
+                    workspacePrefs.headerActions.os &&
+                    canAccessRoute('/ispfy/nova-os') && (
                     <Button
                       variant="outline"
                       size="sm"
@@ -2344,7 +2515,9 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                       O.S.
                     </Button>
                   )}
-                  {!selectedClient.isGroup && !selectedClient.protocol && (
+                  {!selectedClient.isGroup &&
+                    !selectedClient.protocol &&
+                    workspacePrefs.headerActions.protocolo && (
                     <Button
                       variant="outline"
                       size="sm"
@@ -2355,32 +2528,36 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                       PROTOCOLO
                     </Button>
                   )}
-                  <Button
-                    variant={showMessageSearch ? 'secondary' : 'ghost'}
-                    size="icon"
-                    onClick={() => {
-                      setShowMessageSearch((prev) => !prev);
-                      setMessageSearchQuery('');
-                      setActiveSearchIndex(0);
-                    }}
-                    className={`h-9 w-9 rounded-xl transition-colors ${showMessageSearch
-                        ? 'text-primary bg-primary/10'
-                        : 'text-muted-foreground hover:text-foreground'
-                      }`}
-                    title="Buscar mensagens nesta conversa"
-                  >
-                    <Search className="w-4 h-4" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onClick={handleMarkChatUnread}
-                    className="h-9 w-9 rounded-xl text-muted-foreground hover:text-amber-500 hover:bg-amber-500/10 transition-colors hidden sm:inline-flex"
-                    title="Marcar conversa como não lida (Painel + Celular)"
-                  >
-                    <MailWarning className="w-4 h-4" />
-                  </Button>
-                  {!selectedClient.isGroup && (
+                  {workspacePrefs.headerActions.search && (
+                    <Button
+                      variant={showMessageSearch ? 'secondary' : 'ghost'}
+                      size="icon"
+                      onClick={() => {
+                        setShowMessageSearch((prev) => !prev);
+                        setMessageSearchQuery('');
+                        setActiveSearchIndex(0);
+                      }}
+                      className={`h-9 w-9 rounded-xl transition-colors ${showMessageSearch
+                          ? 'text-primary bg-primary/10'
+                          : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      title="Buscar mensagens nesta conversa"
+                    >
+                      <Search className="w-4 h-4" />
+                    </Button>
+                  )}
+                  {workspacePrefs.headerActions.markUnread && (
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      onClick={handleMarkChatUnread}
+                      className="h-9 w-9 rounded-xl text-muted-foreground hover:text-amber-500 hover:bg-amber-500/10 transition-colors hidden sm:inline-flex"
+                      title="Marcar conversa como não lida (Painel + Celular)"
+                    >
+                      <MailWarning className="w-4 h-4" />
+                    </Button>
+                  )}
+                  {!selectedClient.isGroup && workspacePrefs.headerActions.whatsappWeb && (
                     <a
                       href={`https://wa.me/${(selectedClient.phone || selectedClient.id).replace(/\D/g, '')}`}
                       target="_blank"
@@ -2391,6 +2568,41 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                       <Phone className="w-4 h-4" />
                     </a>
                   )}
+                  <Button
+                    variant={workspacePrefs.focusMode ? 'secondary' : 'ghost'}
+                    size="icon"
+                    onClick={() =>
+                      updateWorkspacePrefs((prev) => ({
+                        ...prev,
+                        focusMode: !prev.focusMode,
+                      }))
+                    }
+                    className={`hidden lg:inline-flex h-9 w-9 rounded-xl transition-colors ${
+                      workspacePrefs.focusMode
+                        ? 'text-primary bg-primary/10'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                    title={
+                      workspacePrefs.focusMode
+                        ? 'Sair do Modo Foco (mostrar lista lateral)'
+                        : 'Modo Foco (ocultar lista lateral)'
+                    }
+                  >
+                    {workspacePrefs.focusMode ? (
+                      <Minimize2 className="w-4 h-4" />
+                    ) : (
+                      <Maximize2 className="w-4 h-4" />
+                    )}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    onClick={() => setShowWorkspaceCustomizer(true)}
+                    className="h-9 w-9 rounded-xl text-muted-foreground hover:text-foreground transition-colors"
+                    title="Personalizar visual e botões do Chat"
+                  >
+                    <SlidersHorizontal className="w-4 h-4" />
+                  </Button>
                   {!selectedClient.isGroup && (
                     <Button
                       variant={showClientInfo ? 'secondary' : 'ghost'}
@@ -2495,12 +2707,53 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                 )}
               </AnimatePresence>
 
+              {/* Barra de ação rápida quando houver formulário preenchido aguardando cadastro no ISPFY */}
+              {pendingFormEntry && !activeIspfyClient && (
+                <div className="border-b border-emerald-500/30 bg-emerald-500/10 px-4 py-2 flex flex-wrap items-center justify-between gap-2 z-10">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <ClipboardList className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-emerald-900 dark:text-emerald-100 truncate">
+                        Formulário preenchido
+                        {pendingFormEntry.seed.nome ? ` por ${pendingFormEntry.seed.nome}` : ''}
+                      </p>
+                      <p className="text-[10px] text-emerald-800/80 dark:text-emerald-200/80 truncate">
+                        {[
+                          pendingFormEntry.seed.plano,
+                          pendingFormEntry.seed.vencimento
+                            ? `Venc. dia ${pendingFormEntry.seed.vencimento}`
+                            : '',
+                          pendingFormEntry.seed.bairro,
+                        ]
+                          .filter(Boolean)
+                          .join(' • ') || 'Dados prontos para cadastro no ISPFY'}
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={handleOpenCreateIspfyFromChat}
+                    className="h-7 px-3 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 shrink-0"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    Cadastrar Cliente no ISPFY
+                  </Button>
+                </div>
+              )}
+
               {/* Área de Mensagens */}
               <div className="flex-1 relative min-h-0 flex flex-col">
                 <div
                   ref={messagesScrollRef}
                   onScroll={handleMessagesScroll}
-                  className="flex-1 overflow-y-auto px-4 sm:px-6 pt-11 pb-5 avl-chat-pattern custom-scrollbar"
+                  className={`flex-1 overflow-y-auto px-4 sm:px-6 pt-11 pb-5 custom-scrollbar ${
+                    workspacePrefs.wallpaper === 'clean'
+                      ? 'bg-background/35'
+                      : workspacePrefs.wallpaper === 'soft'
+                      ? 'bg-secondary/20'
+                      : 'avl-chat-pattern'
+                  }`}
                 >
                   {currentMessages.length >= messageLimit && (
                     <div className="flex justify-center pb-3">
@@ -2541,6 +2794,8 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                         isHighlighted={highlightedMsgId === message.id}
                         highlightQuery={showMessageSearch ? messageSearchQuery : undefined}
                         mentionLookup={selectedClient.isGroup ? activeGroupMentionLookup : undefined}
+                        compactDensity={workspacePrefs.compactBubbles}
+                        fontSize={workspacePrefs.fontSize}
                         onExpandImage={expandImage}
                         onRetryMessage={handleRetryMessage}
                         onReactMessage={handleReactMessage}
@@ -2548,6 +2803,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                         onEditMessage={handleEditMessage}
                         onDeleteForEveryone={handleDeleteForEveryone}
                         onScrollToMessage={scrollToMessage}
+                        onRegisterIspfyFromForm={handleOpenCreateIspfyFromMessage}
                       />
                     );
                   })}
@@ -2595,10 +2851,19 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                 onSuggestAiReply={handleSuggestAiReply}
                 onMicError={handleMicError}
                 onOpenFormModal={() => setShowFormModal(true)}
+                visibleTools={workspacePrefs.composerTools}
               />
             </>
           ) : (
-            <div className="flex-1 flex flex-col items-center justify-center text-center p-12 avl-chat-pattern">
+            <div
+              className={`flex-1 flex flex-col items-center justify-center text-center p-12 ${
+                workspacePrefs.wallpaper === 'clean'
+                  ? 'bg-background/35'
+                  : workspacePrefs.wallpaper === 'soft'
+                  ? 'bg-secondary/20'
+                  : 'avl-chat-pattern'
+              }`}
+            >
               <div className="p-8 bg-card rounded-3xl shadow-xl border border-border max-w-sm text-card-foreground">
                 <MessageSquare className="w-12 h-12 text-primary mx-auto mb-4" />
                 <h3 className="text-xl font-bold text-foreground">
@@ -2619,7 +2884,11 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
               className="xl:hidden fixed inset-0 bg-black/40 backdrop-blur-[2px] z-30"
               onClick={() => setShowClientInfo(false)}
             />
-            <div className="fixed inset-y-4 right-4 z-40 w-[min(340px,calc(100vw-2rem))] bg-card/95 backdrop-blur-xl p-3 rounded-2xl border border-border shadow-2xl xl:static xl:z-auto xl:w-80 xl:shrink-0 xl:bg-transparent xl:backdrop-blur-none xl:p-0 xl:border-0 xl:shadow-none flex flex-col gap-3 overflow-y-auto custom-scrollbar pb-2">
+            <div
+              className={`fixed inset-y-4 right-4 z-40 w-[min(340px,calc(100vw-2rem))] bg-card/95 backdrop-blur-xl p-3 rounded-2xl border border-border shadow-2xl xl:static xl:z-auto ${
+                workspacePrefs.rightWidth === 'wide' ? 'xl:w-96' : 'xl:w-80'
+              } xl:shrink-0 xl:bg-transparent xl:backdrop-blur-none xl:p-0 xl:border-0 xl:shadow-none flex flex-col gap-3 overflow-y-auto custom-scrollbar pb-2`}
+            >
               <ClientInfoCard
                 clientId={selectedClient.id}
                 clientPhone={selectedClient.phone}
@@ -2630,6 +2899,8 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                 onCloseMobile={handleCloseClientInfo}
                 attendantSlot={attendantSlot}
                 quickRepliesSlot={quickRepliesSlot}
+                latestFormSubmission={selectedClient.latestFormSubmission}
+                onOpenCreateIspfyClient={handleOpenCreateIspfyFromChat}
               />
             </div>
           </>
@@ -2833,6 +3104,93 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
           }
         }}
         onOpenLinkSidebar={() => setShowClientInfo(true)}
+        onOpenCreateClient={handleOpenCreateIspfyFromChat}
+      />
+
+      <NewClientISPFYDialog
+        open={showNewIspfyModal}
+        onOpenChange={setShowNewIspfyModal}
+        initialValues={newIspfySeed}
+        formContext={newIspfyFormContext}
+        onCreated={(newClientId, summary) => {
+          const targetChatId = newIspfyFormContext?.chatId || selectedClient?.id;
+          const targetMessageId = newIspfyFormContext?.messageId;
+          if (targetChatId && newClientId) {
+            setDoc(
+              doc(db, 'chat', targetChatId),
+              {
+                ispfy_id: newClientId,
+                ixc_id: newClientId,
+                ispfyClientId: newClientId,
+                ...(summary?.nome ? { ispfy_name: summary.nome } : {}),
+                ...(selectedClient?.latestFormSubmission
+                  ? {
+                      latestFormSubmission: {
+                        ...selectedClient.latestFormSubmission,
+                        ispfyRegisteredClientId: newClientId,
+                        ispfyStatus: 'registered',
+                      },
+                    }
+                  : {}),
+              },
+              { merge: true }
+            ).catch(() => undefined);
+
+            if (targetMessageId) {
+              const targetMsg = currentMessages.find((m) => m.id === targetMessageId);
+              const existingMeta = targetMsg?.formSubmission;
+              setDoc(
+                doc(db, 'chat', targetChatId, 'mensagens', targetMessageId),
+                {
+                  messageType: 'form_submission',
+                  formSubmission: {
+                    formId: existingMeta?.formId || newIspfyFormContext?.formId || targetMessageId,
+                    templateKey: existingMeta?.templateKey || newIspfyFormContext?.templateKey || 'instalacao',
+                    title: existingMeta?.title || 'Formulário Preenchido',
+                    answers: existingMeta?.answers || {},
+                    submittedAtMs: existingMeta?.submittedAtMs || Date.now(),
+                    ispfyStatus: 'registered',
+                    ispfyClientId: newClientId,
+                  },
+                },
+                { merge: true }
+              ).catch(() => undefined);
+            }
+
+            if (newIspfyFormContext?.formId) {
+              setDoc(
+                doc(db, 'chat_form_invites', newIspfyFormContext.formId),
+                {
+                  ispfyClientId: newClientId,
+                  ispfyStatus: 'registered',
+                  ispfyRegisteredAtMs: Date.now(),
+                },
+                { merge: true }
+              ).catch(() => undefined);
+            }
+
+            if (newIspfyFormContext?.registrationId) {
+              setDoc(
+                doc(db, 'registrations', newIspfyFormContext.registrationId),
+                {
+                  status: 'approved',
+                  ispfyClientId: newClientId,
+                  updatedAt: new Date(),
+                },
+                { merge: true }
+              ).catch(() => undefined);
+            }
+
+            ispfyService
+              .getClienteById(newClientId)
+              .then((cli) => {
+                if (cli) {
+                  reportActiveChatIspfyClient(targetChatId, cli, false);
+                }
+              })
+              .catch(() => undefined);
+          }
+        }}
       />
 
       <WhatsAppFormModal
@@ -2841,6 +3199,15 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
         chatId={selectedClient?.id}
         clientName={selectedClient?.name}
         onSendMessage={(text) => sendMessageCore(text, { isPrivate: false })}
+      />
+
+      <ChatWorkspaceCustomizerDialog
+        open={showWorkspaceCustomizer}
+        onOpenChange={setShowWorkspaceCustomizer}
+        prefs={workspacePrefs}
+        onUpdatePrefs={updateWorkspacePrefs}
+        onApplyPreset={applyWorkspacePreset}
+        onResetPrefs={resetWorkspacePrefs}
       />
     </PageTransition>
   );

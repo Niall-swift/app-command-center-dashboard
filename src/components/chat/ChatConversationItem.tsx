@@ -10,6 +10,9 @@ interface ChatConversationItemProps {
   client: Client;
   isSelected: boolean;
   onSelect: (client: Client) => void;
+  compact?: boolean;
+  showAvatar?: boolean;
+  showTags?: boolean;
 }
 
 function isAvatarImageUrl(avatar?: string): boolean {
@@ -20,12 +23,15 @@ const ChatConversationItemInner: React.FC<ChatConversationItemProps> = ({
   client,
   isSelected,
   onSelect,
+  compact = false,
+  showAvatar = true,
+  showTags = true,
 }) => {
   return (
     <div
       onClick={() => onSelect(client)}
-      style={{ contentVisibility: 'auto', containIntrinsicSize: '74px' }}
-      className={`p-3 rounded-xl cursor-pointer transition-colors relative overflow-hidden ${
+      style={{ contentVisibility: 'auto', containIntrinsicSize: compact ? '56px' : '74px' }}
+      className={`${compact ? 'px-2.5 py-2 rounded-lg' : 'p-3 rounded-xl'} cursor-pointer transition-colors relative overflow-hidden ${
         isSelected
           ? 'bg-primary/12 border border-primary/35 shadow-sm'
           : 'hover:bg-secondary/60 border border-transparent'
@@ -34,43 +40,45 @@ const ChatConversationItemInner: React.FC<ChatConversationItemProps> = ({
       {isSelected && (
         <span className="absolute left-0 top-2.5 bottom-2.5 w-1 rounded-r-full bg-primary" />
       )}
-      <div className="flex items-center gap-3">
-        <div className="relative shrink-0">
-          <Avatar className="h-11 w-11 border-2 border-border shadow-sm">
-            {isAvatarImageUrl(client.avatar) && (
-              <AvatarImage
-                src={client.avatar}
-                alt={client.name}
-                loading="lazy"
-                decoding="async"
-              />
-            )}
-            <AvatarFallback
-              className={
-                client.isGroup
-                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-bold text-xs'
-                  : 'bg-primary/10 text-primary font-bold text-xs'
-              }
-            >
-              {client.isGroup ? (
-                <Users className="w-4 h-4" />
-              ) : (
-                client.name.substring(0, 2).toUpperCase()
+      <div className={`flex items-center ${compact ? 'gap-2.5' : 'gap-3'}`}>
+        {showAvatar && (
+          <div className="relative shrink-0">
+            <Avatar className={`${compact ? 'h-9 w-9' : 'h-11 w-11'} border-2 border-border shadow-sm`}>
+              {isAvatarImageUrl(client.avatar) && (
+                <AvatarImage
+                  src={client.avatar}
+                  alt={client.name}
+                  loading="lazy"
+                  decoding="async"
+                />
               )}
-            </AvatarFallback>
-          </Avatar>
-          {client.isOnline && !client.isGroup && (
-            <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-500 border-2 border-card rounded-full" />
-          )}
-          {client.aiEnabled && !client.isGroup && (
-            <div
-              className="absolute -top-1 -right-1 bg-indigo-600 text-white p-0.5 rounded-full border border-card shadow-sm"
-              title="IA Ativa"
-            >
-              <Bot className="w-2.5 h-2.5" />
-            </div>
-          )}
-        </div>
+              <AvatarFallback
+                className={
+                  client.isGroup
+                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-bold text-xs'
+                    : 'bg-primary/10 text-primary font-bold text-xs'
+                }
+              >
+                {client.isGroup ? (
+                  <Users className="w-4 h-4" />
+                ) : (
+                  client.name.substring(0, 2).toUpperCase()
+                )}
+              </AvatarFallback>
+            </Avatar>
+            {client.isOnline && !client.isGroup && (
+              <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-500 border-2 border-card rounded-full" />
+            )}
+            {client.aiEnabled && !client.isGroup && (
+              <div
+                className="absolute -top-1 -right-1 bg-indigo-600 text-white p-0.5 rounded-full border border-card shadow-sm"
+                title="IA Ativa"
+              >
+                <Bot className="w-2.5 h-2.5" />
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="flex-1 min-w-0">
           <div className="flex items-center justify-between mb-0.5 gap-1">
@@ -106,7 +114,7 @@ const ChatConversationItemInner: React.FC<ChatConversationItemProps> = ({
           >
             {client.lastMessage}
           </p>
-          {(() => {
+          {showTags && (() => {
             const normalizedTags = normalizeChatTags(client.tags);
             if (normalizedTags.length === 0) return null;
             const visibleTags = normalizedTags.slice(0, 3);
@@ -171,5 +179,8 @@ export const ChatConversationItem = React.memo(
     prev.client.aiEnabled === next.client.aiEnabled &&
     prev.client.source === next.client.source &&
     prev.client.isGroup === next.client.isGroup &&
+    prev.compact === next.compact &&
+    prev.showAvatar === next.showAvatar &&
+    prev.showTags === next.showTags &&
     (prev.client.tags?.join(',') || '') === (next.client.tags?.join(',') || '')
 );

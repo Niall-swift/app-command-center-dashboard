@@ -612,29 +612,137 @@ export const ispfyToolActions = functions.https.onCall(async (data, context) => 
   const db = admin.firestore();
 
   if (action === "create_lead_client") {
-    const payload = (data?.payload || {}) as Record<string, unknown>;
+    const payload: Record<string, unknown> = { ...(data?.payload || {}) };
     if (!payload.nome_razao && !payload.razao && !payload.nome) {
       throw new functions.https.HttpsError("invalid-argument", "Nome do cliente é obrigatório.");
     }
+
+    const ticketText = String(
+      payload.abrir_ticket ||
+        (data?.openInstallTicket
+          ? data?.ticketDescricao ||
+            `${data?.ticketAssunto || "Instalação de Novo Assinante"} — Criado pelo painel AVL Command Center.`
+          : "")
+    ).trim();
+
+    if (ticketText && !payload.abrir_ticket) {
+      payload.abrir_ticket = ticketText;
+    }
+
     const created = await ispfy.criarNovoCliente(payload);
     let ticketResult: any = null;
 
-    if (data?.openInstallTicket && created.id) {
+    if (created.success && created.id && data?.openInstallTicket && !created.ticketOpened) {
       ticketResult = await ispfy.criarTicket({
         id_cliente: String(created.id),
         id_topico: data?.idTopico ? String(data.idTopico) : undefined,
-        requisicao: String(
-          data?.ticketDescricao ||
-            `${data?.ticketAssunto || "Instalação de Novo Assinante"} — Criado pelo painel AVL Command Center.`
-        ),
+        requisicao:
+          ticketText ||
+          `${data?.ticketAssunto || "Instalação de Novo Assinante"} — Criado pelo painel AVL Command Center.`,
       });
     }
 
+    const chatId = String(data?.chatId || "").trim();
+    const messageId = String(data?.messageId || "").trim();
+    const formId = String(data?.formId || "").trim();
+    const registrationId = String(data?.registrationId || "").trim();
+
+    if (created.success && created.id) {
+      const updates: Promise<unknown>[] = [];
+
+      if (chatId) {
+        const chatRef = db.collection("chat").doc(chatId);
+        updates.push(
+          chatRef
+            .get()
+            .then((snap) => {
+              const patch: Record<string, unknown> = {
+                ispfy_id: created.id,
+                ixc_id: created.id,
+                ispfyClientId: created.id,
+                ...(payload.nome_razao ? { ispfy_name: String(payload.nome_razao) } : {}),
+                ispfyRegisteredAt: admin.firestore.FieldValue.serverTimestamp(),
+              };
+              const latest = snap.data()?.latestFormSubmission;
+              if (latest && typeof latest === "object") {
+                patch.latestFormSubmission = {
+                  ...latest,
+                  ispfyRegisteredClientId: created.id,
+                  ispfyRegisteredAtMs: Date.now(),
+                };
+              }
+              return chatRef.set(patch, { merge: true });
+            })
+            .catch(() => undefined)
+        );
+      }
+
+      if (chatId && messageId) {
+        updates.push(
+          db
+            .collection("chat")
+            .doc(chatId)
+            .collection("mensagens")
+            .doc(messageId)
+            .update({
+              "formSubmission.ispfyClientId": created.id,
+              "formSubmission.ispfyStatus": "registered",
+              "formSubmission.ispfyRegisteredAtMs": Date.now(),
+            })
+            .catch(() => undefined)
+        );
+      }
+
+      if (formId) {
+        updates.push(
+          db
+            .collection("chat_form_invites")
+            .doc(formId)
+            .set(
+              {
+                ispfyClientId: created.id,
+                ispfyStatus: "registered",
+                ispfyRegisteredAtMs: Date.now(),
+              },
+              { merge: true }
+            )
+            .catch(() => undefined)
+        );
+      }
+
+      if (registrationId) {
+        updates.push(
+          db
+            .collection("registrations")
+            .doc(registrationId)
+            .set(
+              {
+                status: "approved",
+                ispfyClientId: created.id,
+                ispfyRegisteredAt: admin.firestore.FieldValue.serverTimestamp(),
+              },
+              { merge: true }
+            )
+            .catch(() => undefined)
+        );
+      }
+
+      await Promise.all(updates);
+    }
+
+    const logEntry = JSON.parse(
+      JSON.stringify({
+        payload,
+        created,
+        ticketResult: ticketResult || null,
+        chatId: chatId || null,
+        formId: formId || null,
+        registrationId: registrationId || null,
+        operatorUid: context.auth?.uid || "",
+      })
+    );
     await db.collection("ispfy_lead_conversions").add({
-      payload,
-      created,
-      ticketResult,
-      operatorUid: context.auth?.uid || "",
+      ...logEntry,
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
     });
 

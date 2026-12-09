@@ -53,7 +53,7 @@ interface PublicFormConfig {
 }
 
 const PERSONAL_KEYS = new Set(['nome', 'cpfCnpj', 'telefone', 'email']);
-const ADDRESS_KEYS = new Set(['cep', 'rua', 'numero', 'bairro', 'referencia']);
+const ADDRESS_KEYS = new Set(['cep', 'rua', 'numero', 'bairro', 'cidade', 'referencia']);
 
 function getMobileInputHints(field: PublicFormField): {
   inputMode?: React.HTMLAttributes<HTMLInputElement>['inputMode'];
@@ -77,8 +77,9 @@ function getMobileInputHints(field: PublicFormField): {
     case 'rua':
       return { autoComplete: 'street-address', autoCapitalize: 'words' };
     case 'bairro':
+    case 'cidade':
     case 'referencia':
-      return { autoCapitalize: 'sentences' };
+      return { autoCapitalize: 'words' };
     case 'wifiNome':
     case 'wifiSenha':
       return {
@@ -212,13 +213,19 @@ export default function PublicChatForm() {
         try {
           const resp = await fetch(`https://viacep.com.br/ws/${digits}/json/`);
           const cepData = (await resp.json().catch(() => null)) as
-            | { logradouro?: string; bairro?: string; erro?: boolean }
+            | { logradouro?: string; bairro?: string; localidade?: string; uf?: string; erro?: boolean }
             | null;
           if (cepData && !cepData.erro) {
+            const formattedCity = cepData.localidade
+              ? cepData.uf
+                ? `${cepData.localidade} - ${cepData.uf}`
+                : cepData.localidade
+              : '';
             setValues((prev) => ({
               ...prev,
               ...(cepData.logradouro && !prev.rua ? { rua: cepData.logradouro } : {}),
               ...(cepData.bairro && !prev.bairro ? { bairro: cepData.bairro } : {}),
+              ...(formattedCity && !prev.cidade ? { cidade: formattedCity } : {}),
             }));
             setCepAutoFilled(true);
           }
@@ -312,7 +319,22 @@ export default function PublicChatForm() {
           ]);
 
           if (chatId) {
-            await addDoc(collection(db, 'chat', chatId, 'mensagens'), {
+            const cleanAnswers: Record<string, string> = {};
+            for (const f of formConfig.fields) {
+              const v = String(values[f.key] || '').trim();
+              if (v) cleanAnswers[f.key] = v;
+            }
+            const formSubmissionMeta = {
+              formId: id,
+              templateKey: formConfig.templateKey,
+              title: formConfig.title,
+              answers: cleanAnswers,
+              submittedAtMs: Date.now(),
+              ispfyStatus: 'pending' as const,
+              ispfyClientId: null,
+            };
+
+            const msgDoc = await addDoc(collection(db, 'chat', chatId, 'mensagens'), {
               user: senderDisplay,
               content: [`✅ *Formulário Preenchido: ${formConfig.title}*`, '', ...summaryLines].join(
                 '\n'
@@ -321,6 +343,8 @@ export default function PublicChatForm() {
               isAdmin: false,
               source: 'whatsapp',
               zapiMessageId: null,
+              messageType: 'form_submission',
+              formSubmission: formSubmissionMeta,
             });
             const autoTag = String(inviteData.autoTag || '').trim();
             await setDoc(
@@ -329,6 +353,11 @@ export default function PublicChatForm() {
                 lastMessage: `📋 Formulário recebido: ${senderDisplay}`,
                 lastMessageTime: new Date(),
                 unreadCount: increment(1),
+                latestFormSubmission: {
+                  ...formSubmissionMeta,
+                  messageId: msgDoc.id,
+                  ispfyRegisteredClientId: null,
+                },
                 ...(autoTag ? { tags: arrayUnion(autoTag) } : {}),
               },
               { merge: true }

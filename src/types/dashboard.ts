@@ -15,6 +15,19 @@ export interface ReplyToSnapshot {
   mediaType?: 'image' | 'audio' | 'video' | 'document';
 }
 
+export interface ChatFormSubmissionMeta {
+  formId: string;
+  messageId?: string | null;
+  registrationId?: string | null;
+  templateKey: string;
+  title: string;
+  answers: Record<string, string>;
+  submittedAtMs: number;
+  ispfyStatus?: 'pending' | 'registered';
+  ispfyClientId?: string | null;
+  ispfyRegisteredClientId?: string | null;
+}
+
 export interface Message {
   id: string;
   user: string;
@@ -45,6 +58,8 @@ export interface Message {
   editedAt?: Date | null;
   deletedForEveryone?: boolean;
   replyTo?: ReplyToSnapshot | null;
+  messageType?: 'form_submission' | string;
+  formSubmission?: ChatFormSubmissionMeta | null;
 }
 
 export interface UserDetails {
@@ -110,4 +125,6 @@ export interface Client {
   customNameLocked?: boolean;
   whatsappName?: string;
   isGroup?: boolean;
+  ispfyClientId?: string | null;
+  latestFormSubmission?: ChatFormSubmissionMeta | null;
 }

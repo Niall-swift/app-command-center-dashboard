@@ -13,6 +13,8 @@ interface ChatMessageBubbleProps {
   isHighlighted: boolean;
   highlightQuery?: string;
   mentionLookup?: Record<string, string>;
+  compactDensity?: boolean;
+  fontSize?: 'sm' | 'md' | 'lg';
   onExpandImage: (url: string) => void;
   onRetryMessage: (message: Message) => void;
   onReactMessage: (message: Message, emoji: string) => void;
@@ -20,6 +22,7 @@ interface ChatMessageBubbleProps {
   onEditMessage: (message: Message, newText: string) => Promise<boolean>;
   onDeleteForEveryone: (message: Message) => Promise<boolean>;
   onScrollToMessage: (messageId: string, zapiMessageId?: string | null) => void;
+  onRegisterIspfyFromForm?: (message: Message) => void;
 }
 
 const GROUP_SENDER_COLORS = [
@@ -53,6 +56,8 @@ const ChatMessageBubbleInner: React.FC<ChatMessageBubbleProps> = ({
   isHighlighted,
   highlightQuery,
   mentionLookup,
+  compactDensity = false,
+  fontSize = 'md',
   onExpandImage,
   onRetryMessage,
   onReactMessage,
@@ -60,6 +65,7 @@ const ChatMessageBubbleInner: React.FC<ChatMessageBubbleProps> = ({
   onEditMessage,
   onDeleteForEveryone,
   onScrollToMessage,
+  onRegisterIspfyFromForm,
 }) => {
   return (
     <div className="relative hover:z-40 focus-within:z-40">
@@ -77,9 +83,19 @@ const ChatMessageBubbleInner: React.FC<ChatMessageBubbleProps> = ({
         data-zaap-id={message.zapiZaapId || undefined}
         className={`group/msg relative flex items-center gap-1.5 ${
           message.fromMe ? 'justify-end' : 'justify-start'
-        } ${message.isPrivate ? 'my-2.5' : isGroupedWithPrev ? 'mt-1' : 'mt-3'} ${
-          message.reaction ? 'mb-4' : ''
-        }`}
+        } ${
+          message.isPrivate
+            ? compactDensity
+              ? 'my-1.5'
+              : 'my-2.5'
+            : isGroupedWithPrev
+            ? compactDensity
+              ? 'mt-0.5'
+              : 'mt-1'
+            : compactDensity
+            ? 'mt-2'
+            : 'mt-3'
+        } ${message.reaction ? 'mb-4' : ''}`}
       >
         {message.fromMe && !message.isPrivate && !message.deletedForEveryone && (
           <button
@@ -93,7 +109,9 @@ const ChatMessageBubbleInner: React.FC<ChatMessageBubbleProps> = ({
         )}
 
         <div
-          className={`group/bubble max-w-[84%] sm:max-w-[74%] rounded-2xl px-3.5 py-2.5 shadow-sm relative transition-shadow duration-150 ${
+          className={`group/bubble max-w-[84%] sm:max-w-[74%] rounded-2xl ${
+            compactDensity ? 'px-3 py-1.5' : 'px-3.5 py-2.5'
+          } shadow-sm relative transition-shadow duration-150 ${
             isHighlighted ? 'ring-2 ring-amber-400 ring-offset-2 ring-offset-background' : ''
           } ${
             message.isPrivate
@@ -120,6 +138,7 @@ const ChatMessageBubbleInner: React.FC<ChatMessageBubbleProps> = ({
             message={message}
             highlightQuery={highlightQuery}
             mentionLookup={mentionLookup}
+            fontSize={fontSize}
             onExpandImage={onExpandImage}
             onRetryMessage={onRetryMessage}
             onReactMessage={onReactMessage}
@@ -127,6 +146,7 @@ const ChatMessageBubbleInner: React.FC<ChatMessageBubbleProps> = ({
             onEditMessage={onEditMessage}
             onDeleteForEveryone={onDeleteForEveryone}
             onScrollToMessage={onScrollToMessage}
+            onRegisterIspfyFromForm={onRegisterIspfyFromForm}
           />
         </div>
 
@@ -155,11 +175,14 @@ export const ChatMessageBubble = React.memo(
     prev.isHighlighted === next.isHighlighted &&
     prev.highlightQuery === next.highlightQuery &&
     prev.mentionLookup === next.mentionLookup &&
+    prev.compactDensity === next.compactDensity &&
+    prev.fontSize === next.fontSize &&
     prev.onExpandImage === next.onExpandImage &&
     prev.onRetryMessage === next.onRetryMessage &&
     prev.onReactMessage === next.onReactMessage &&
     prev.onReplyMessage === next.onReplyMessage &&
     prev.onEditMessage === next.onEditMessage &&
     prev.onDeleteForEveryone === next.onDeleteForEveryone &&
-    prev.onScrollToMessage === next.onScrollToMessage
+    prev.onScrollToMessage === next.onScrollToMessage &&
+    prev.onRegisterIspfyFromForm === next.onRegisterIspfyFromForm
 );

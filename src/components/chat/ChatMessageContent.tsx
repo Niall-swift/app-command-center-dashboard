@@ -4,6 +4,7 @@ import {
   Ban,
   Check,
   CheckCheck,
+  CheckCircle2,
   Clock,
   Copy,
   Download,
@@ -19,11 +20,13 @@ import {
   Reply,
   RotateCcw,
   Trash2,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { format } from 'date-fns';
 import type { Message } from '@/types/dashboard';
 import { ChatAudioPlayer } from './ChatAudioPlayer';
+import { isFormSubmissionMessage } from '@/utils/chatFormIspfyHelper';
 
 const PLACEHOLDER_TEXTS = new Set([
   '📎 foto',
@@ -233,6 +236,7 @@ interface ChatMessageContentProps {
   message: Message;
   highlightQuery?: string;
   mentionLookup?: Record<string, string>;
+  fontSize?: 'sm' | 'md' | 'lg';
   onExpandImage: (url: string) => void;
   onRetryMessage?: (message: Message) => void;
   onReactMessage?: (message: Message, emoji: string) => void;
@@ -240,6 +244,7 @@ interface ChatMessageContentProps {
   onEditMessage?: (message: Message, newText: string) => Promise<boolean>;
   onDeleteForEveryone?: (message: Message) => Promise<boolean>;
   onScrollToMessage?: (messageId: string, zapiMessageId?: string | null) => void;
+  onRegisterIspfyFromForm?: (message: Message) => void;
 }
 
 /**
@@ -251,6 +256,7 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
   message,
   highlightQuery,
   mentionLookup,
+  fontSize = 'md',
   onExpandImage,
   onRetryMessage,
   onReactMessage,
@@ -258,6 +264,7 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
   onEditMessage,
   onDeleteForEveryone,
   onScrollToMessage,
+  onRegisterIspfyFromForm,
 }: ChatMessageContentProps) {
   const [imgFailed, setImgFailed] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -270,6 +277,12 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
   const fromMe = Boolean(message.fromMe);
   const captionText = message.text || message.content || '';
   const showCaption = !isPlaceholderCaption(captionText);
+  const textSizeClass =
+    fontSize === 'sm'
+      ? 'text-[13px]'
+      : fontSize === 'lg'
+      ? 'text-[15.5px]'
+      : 'text-sm';
 
   // Mensagem apagada para todos
   if (message.deletedForEveryone) {
@@ -624,7 +637,7 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
                 </div>
               )}
               {showCaption && (
-                <p className="text-sm leading-relaxed whitespace-pre-wrap break-words">
+                <p className={`${textSizeClass} leading-relaxed whitespace-pre-wrap break-words`}>
                   {renderInlineWhatsAppText(captionText, fromMe, highlightQuery, mentionLookup)}
                 </p>
               )}
@@ -660,7 +673,7 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
                 </div>
               </div>
               {showCaption && (
-                <p className="text-sm leading-relaxed whitespace-pre-wrap break-words">
+                <p className={`${textSizeClass} leading-relaxed whitespace-pre-wrap break-words`}>
                   {renderInlineWhatsAppText(captionText, fromMe, highlightQuery, mentionLookup)}
                 </p>
               )}
@@ -676,7 +689,7 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
                 durationHint={message.mediaDuration}
               />
               {showCaption && (
-                <p className="text-sm leading-relaxed whitespace-pre-wrap break-words">
+                <p className={`${textSizeClass} leading-relaxed whitespace-pre-wrap break-words`}>
                   {renderInlineWhatsAppText(captionText, fromMe, highlightQuery, mentionLookup)}
                 </p>
               )}
@@ -747,7 +760,7 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
                 </div>
               </div>
               {docCaptionVisible && (
-                <p className="text-sm leading-relaxed whitespace-pre-wrap break-words">
+                <p className={`${textSizeClass} leading-relaxed whitespace-pre-wrap break-words`}>
                   {renderInlineWhatsAppText(captionText, fromMe, highlightQuery, mentionLookup)}
                 </p>
               )}
@@ -756,9 +769,38 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
 
           {/* 5. TEXTO PURO */}
           {(!message.mediaType || !message.mediaUrl) && (
-            <p className="text-sm leading-relaxed whitespace-pre-wrap break-words">
+            <p className={`${textSizeClass} leading-relaxed whitespace-pre-wrap break-words`}>
               {renderInlineWhatsAppText(captionText, fromMe, highlightQuery, mentionLookup)}
             </p>
+          )}
+
+          {/* Ação rápida: Cadastrar Cliente no ISPFY quando formulário for preenchido */}
+          {!fromMe && isFormSubmissionMessage(message) && (
+            <div className="mt-2.5 pt-2 border-t border-border/60 flex flex-wrap items-center justify-between gap-2">
+              {message.formSubmission?.ispfyStatus === 'registered' ||
+              message.formSubmission?.ispfyClientId ? (
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Cadastrado no ISPFY
+                    {message.formSubmission?.ispfyClientId
+                      ? ` (#${message.formSubmission.ispfyClientId})`
+                      : ''}
+                  </span>
+                </div>
+              ) : (
+                onRegisterIspfyFromForm && (
+                  <button
+                    type="button"
+                    onClick={() => onRegisterIspfyFromForm(message)}
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-[11px] font-bold shadow-sm transition-colors"
+                  >
+                    <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                    Cadastrar Cliente no ISPFY
+                  </button>
+                )
+              )}
+            </div>
           )}
         </>
       )}
