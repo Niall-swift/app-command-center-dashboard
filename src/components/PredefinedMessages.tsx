@@ -16,6 +16,7 @@ import {
   serverTimestamp,
 } from "firebase/firestore";
 import type { Client } from '@/types/dashboard';
+import { applySlashMacroVariables } from '@/services/chatSlashMacrosService';
 
 interface QuickReplyItem {
   id: string;
@@ -121,7 +122,7 @@ function PredefinedMessagesInner({ client, onSelectMessage }: PredefinedMessages
                   setIsAdding(false);
                 }
               }}
-              placeholder="Use {client.name} para o nome"
+              placeholder="Use {saudacao}, {primeiro_nome} ou {nome}"
               className="text-xs h-8 bg-background"
               autoFocus
             />
@@ -148,7 +149,7 @@ function PredefinedMessagesInner({ client, onSelectMessage }: PredefinedMessages
         )}
 
         {messages.map((msg) => {
-          const processedText = msg.text.replace(/\{client\.name\}/g, client.name);
+          const processedText = applySlashMacroVariables(msg.text, client.name);
 
           return (
             <div key={msg.id} className="group relative">

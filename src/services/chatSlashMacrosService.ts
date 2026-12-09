@@ -13,6 +13,13 @@ export interface SlashMacro {
 
 export const DEFAULT_SLASH_MACROS: SlashMacro[] = [
   {
+    id: 'default-saudacao',
+    cmd: '/saudacao',
+    label: 'Saudação automática (Bom dia/tarde/noite)',
+    text: '{saudacao}, {primeiro_nome}! Tudo bem? Como posso te ajudar hoje? 😊',
+    isDefault: true,
+  },
+  {
     id: 'default-pix',
     cmd: '/pix',
     label: 'Solicitar CPF p/ PIX',
@@ -77,15 +84,38 @@ export function normalizeSlashCommand(raw: string): string {
 }
 
 /**
- * Substitui variáveis dinâmicas como `{nome}` ou `{client.name}` pelo nome do cliente.
+ * Retorna a saudação apropriada ao horário local atual:
+ * 05:00–11:59 -> Bom dia | 12:00–17:59 -> Boa tarde | 18:00–04:59 -> Boa noite.
  */
-export function applySlashMacroVariables(text: string, clientName?: string): string {
+export function getTimeBasedGreeting(date: Date = new Date()): 'Bom dia' | 'Boa tarde' | 'Boa noite' {
+  const hour = date.getHours();
+  if (hour >= 5 && hour < 12) return 'Bom dia';
+  if (hour >= 12 && hour < 18) return 'Boa tarde';
+  return 'Boa noite';
+}
+
+/**
+ * Substitui variáveis dinâmicas como `{primeiro_nome}`, `{nome}`, `{client.name}` e `{saudacao}`/`{horario}`.
+ */
+export function applySlashMacroVariables(
+  text: string,
+  clientName?: string,
+  now: Date = new Date()
+): string {
   const safeName = (clientName || '').trim() || 'Cliente';
   const firstName = safeName.split(/\s+/)[0] || safeName;
+  const greeting = getTimeBasedGreeting(now);
+
   return text
     .replace(/\{primeiro_nome\}/gi, firstName)
     .replace(/\{nome\}/gi, safeName)
-    .replace(/\{client\.name\}/gi, safeName);
+    .replace(/\{client\.name\}/gi, safeName)
+    .replace(/\{(?:sauda[cç][aã]o|hor[aá]rio)\}/gi, (_match, offset: number, fullStr: string) => {
+      const lineStart = fullStr.lastIndexOf('\n', offset - 1) + 1;
+      const beforeOnLine = fullStr.slice(lineStart, offset).trimEnd();
+      const shouldCapitalize = beforeOnLine.length === 0 || /[.!?]$/.test(beforeOnLine);
+      return shouldCapitalize ? greeting : greeting.toLowerCase();
+    });
 }
 
 function readCachedMacros(): SlashMacro[] {

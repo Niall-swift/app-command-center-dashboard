@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
+  Clock,
   Loader2,
   Pencil,
   Plus,
@@ -24,6 +25,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import {
+  getTimeBasedGreeting,
   normalizeSlashCommand,
   type SlashMacro,
 } from '@/services/chatSlashMacrosService';
@@ -88,6 +90,7 @@ const SlashMacrosManagerDialogComponent: React.FC<SlashMacrosManagerDialogProps>
   }, [macros, searchFilter]);
 
   const normalizedPreviewCmd = normalizeSlashCommand(cmdInput);
+  const currentGreeting = getTimeBasedGreeting();
 
   const resetForm = () => {
     setEditingId(null);
@@ -248,11 +251,20 @@ const SlashMacrosManagerDialogComponent: React.FC<SlashMacrosManagerDialogProps>
               </div>
 
               <div className="space-y-1">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <label className="text-[11px] font-semibold text-muted-foreground">
                     Texto da mensagem *
                   </label>
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-1 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => insertVariable('{saudacao}')}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-secondary hover:bg-secondary/80 text-[10px] font-mono text-foreground transition-colors"
+                      title={`Inserir saudação automática por horário: Bom dia / Boa tarde / Boa noite (agora: ${currentGreeting})`}
+                    >
+                      <Clock className="w-2.5 h-2.5 text-primary" />
+                      {'{saudacao}'}
+                    </button>
                     <button
                       type="button"
                       onClick={() => insertVariable('{primeiro_nome}')}
@@ -280,6 +292,13 @@ const SlashMacrosManagerDialogComponent: React.FC<SlashMacrosManagerDialogProps>
                   className="text-xs bg-background resize-y"
                   required
                 />
+                <p className="text-[10px] text-muted-foreground">
+                  O campo <code className="font-mono text-foreground">{'{saudacao}'}</code>{' '}
+                  alterna automaticamente entre{' '}
+                  <strong>Bom dia</strong>, <strong>Boa tarde</strong> e{' '}
+                  <strong>Boa noite</strong> conforme o horário (agora:{' '}
+                  <span className="font-semibold text-primary">{currentGreeting}</span>).
+                </p>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-1">
