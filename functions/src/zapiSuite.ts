@@ -631,7 +631,17 @@ export const zapiToolActions = functions
         } else if (Array.isArray(data?.mentioned) && data.mentioned.length > 0) {
           const cleaned = Array.from(
             new Set(
-              data.mentioned.map((m: unknown) => String(m || "").replace(/\D/g, "")).filter(Boolean)
+              data.mentioned
+                .map((m: unknown) => {
+                  const s = String(m || "").trim();
+                  if (!s) return "";
+                  if (s.toLowerCase().endsWith("@lid")) {
+                    const digits = s.replace(/\D/g, "");
+                    return digits ? `${digits}@lid` : "";
+                  }
+                  return s.replace(/\D/g, "");
+                })
+                .filter(Boolean)
             )
           );
           if (cleaned.length > 0) payload.mentioned = cleaned;
@@ -974,61 +984,149 @@ export const zapiToolActions = functions
           : [];
 
         const knownNames = new Map<string, string>();
+        const realPhoneByLid = new Map<string, string>();
+        const registerAlias = (target: Map<string, string>, rawKey: string, val: string) => {
+          const trimmed = String(rawKey || "").trim();
+          if (!trimmed || !val) return;
+          if (!target.has(trimmed)) target.set(trimmed, val);
+          const digits = trimmed.replace(/\D/g, "");
+          if (!digits) return;
+          if (!target.has(digits)) target.set(digits, val);
+          if (trimmed.toLowerCase().endsWith("@lid")) return;
+          if (digits.startsWith("55") && (digits.length === 12 || digits.length === 13)) {
+            const local = digits.slice(2);
+            if (!target.has(local)) target.set(local, val);
+            if (digits.length === 13 && local[2] === "9") {
+              const no9 = `55${local.slice(0, 2)}${local.slice(3)}`;
+              if (!target.has(no9)) target.set(no9, val);
+              if (!target.has(no9.slice(2))) target.set(no9.slice(2), val);
+            } else if (digits.length === 12) {
+              const with9 = `55${local.slice(0, 2)}9${local.slice(2)}`;
+              if (!target.has(with9)) target.set(with9, val);
+              if (!target.has(with9.slice(2))) target.set(with9.slice(2), val);
+            }
+          }
+        };
+
         const firestore = admin.firestore();
-        const recentMsgsSnap = await firestore
-          .collection("chat")
-          .doc(canonicalGroup)
-          .collection("mensagens")
-          .orderBy("timestamp", "desc")
-          .limit(50)
-          .get()
-          .catch(() => null);
+        const [recentMsgsSnap, bulkContactsResp] = await Promise.all([
+          firestore
+            .collection("chat")
+            .doc(canonicalGroup)
+            .collection("mensagens")
+            .orderBy("timestamp", "desc")
+            .limit(100)
+            .get()
+            .catch(() => null),
+          client.get("/contacts?page=1&pageSize=300", { timeout: 5000 }).catch(() => null),
+        ]);
+
+        const rawBulkContacts = bulkContactsResp ? bulkContactsResp.data : null;
+        const bulkContacts = Array.isArray(rawBulkContacts) ? rawBulkContacts : [];
+        for (const c of bulkContacts) {
+          const cPhone = String(c?.phone || "").replace(/\D/g, "");
+          const cLidRaw = String(c?.lid || "").trim();
+          const cLidDigits = cLidRaw.replace(/\D/g, "");
+          const cLid = cLidDigits ? `${cLidDigits}@lid` : "";
+          const cName = String(
+            c?.name || c?.vname || c?.short || c?.notify || ""
+          ).trim();
+          if (cPhone && cLid) {
+            realPhoneByLid.set(cLid, cPhone);
+            realPhoneByLid.set(cLidDigits, cPhone);
+          }
+          if (cName && !/^[\d\s()+-]+$/.test(cName)) {
+            if (cPhone) registerAlias(knownNames, cPhone, cName);
+            if (cLid) registerAlias(knownNames, cLid, cName);
+          }
+        }
 
         if (recentMsgsSnap) {
           for (const d of recentMsgsSnap.docs) {
             const m = d.data() || {};
             const sPhone = String(m.senderPhone || "").replace(/\D/g, "");
+            const sLid = String(m.senderLid || "").trim();
             const uName = String(m.user || "").trim();
             if (
-              sPhone &&
               uName &&
               uName !== "Membro" &&
               uName !== "Painel AVL" &&
-              uName !== "WhatsApp (Celular)"
+              uName !== "WhatsApp (Celular)" &&
+              !/^[\d\s()+-]+$/.test(uName)
             ) {
-              if (!knownNames.has(sPhone)) knownNames.set(sPhone, uName);
+              if (sPhone) registerAlias(knownNames, sPhone, uName);
+              if (sLid) registerAlias(knownNames, sLid, uName);
             }
           }
         }
 
         const parsed = rawParticipants
           .map((p: any) => {
-            const digits = String(p?.phone || p?.id || "").replace(/\D/g, "");
-            if (!digits) return null;
-            const inlineName = String(p?.name || p?.short || p?.notify || p?.pushName || "").trim();
+            const rawPhoneField = String(p?.phone || p?.id || "").trim();
+            const isPhoneFieldLid = rawPhoneField.toLowerCase().endsWith("@lid");
+            const rawLidField = String(
+              p?.lid || (isPhoneFieldLid ? rawPhoneField : "") || ""
+            ).trim();
+            const lidDigits = rawLidField.replace(/\D/g, "");
+            const normalizedLid = lidDigits ? `${lidDigits}@lid` : null;
+            const cleanPhone = isPhoneFieldLid ? "" : rawPhoneField.replace(/\D/g, "");
+            const mappedPhone =
+              cleanPhone ||
+              (normalizedLid ? realPhoneByLid.get(normalizedLid) || "" : "") ||
+              lidDigits;
+            if (!mappedPhone) return null;
+
+            const inlineName = String(
+              p?.name || p?.vname || p?.short || p?.notify || p?.pushName || ""
+            ).trim();
+            const resolvedKnown =
+              (cleanPhone ? knownNames.get(cleanPhone) : undefined) ||
+              (normalizedLid ? knownNames.get(normalizedLid) : undefined) ||
+              (lidDigits ? knownNames.get(lidDigits) : undefined) ||
+              knownNames.get(mappedPhone) ||
+              "";
+            const contactLookupId = cleanPhone || normalizedLid || mappedPhone;
+
             return {
-              phone: digits,
-              name: inlineName || knownNames.get(digits) || "",
+              phone: mappedPhone,
+              lid: normalizedLid,
+              contactLookupId,
+              name:
+                inlineName && !/^[\d\s()+-]+$/.test(inlineName)
+                  ? inlineName
+                  : resolvedKnown,
               isAdmin: Boolean(p?.isAdmin || p?.isSuperAdmin),
               isSuperAdmin: Boolean(p?.isSuperAdmin),
             };
           })
           .filter(Boolean) as Array<{
             phone: string;
+            lid: string | null;
+            contactLookupId: string;
             name: string;
             isAdmin: boolean;
             isSuperAdmin: boolean;
           }>;
 
-        const unnamed = parsed.filter((p) => !p.name).slice(0, 15);
+        const unnamed = parsed.filter((p) => !p.name).slice(0, 25);
         await Promise.all(
           unnamed.map(async (member) => {
             const cResp = await client
-              .get(`/contacts/${encodeURIComponent(member.phone)}`, { timeout: 3500 })
+              .get(`/contacts/${encodeURIComponent(member.contactLookupId)}`, {
+                timeout: 3500,
+              })
               .catch(() => null);
             const resolved = String(
-              cResp?.data?.name || cResp?.data?.short || cResp?.data?.notify || ""
+              cResp?.data?.name ||
+                cResp?.data?.vname ||
+                cResp?.data?.short ||
+                cResp?.data?.notify ||
+                ""
             ).trim();
+            const resolvedPhone = String(cResp?.data?.phone || "").replace(/\D/g, "");
+            if (resolvedPhone && member.lid && member.phone === member.lid.replace(/\D/g, "")) {
+              member.phone = resolvedPhone;
+            }
             if (resolved && !/^[\d\s()+-]+$/.test(resolved)) {
               member.name = resolved;
             }
@@ -1040,6 +1138,7 @@ export const zapiToolActions = functions
           subject: String(metadata?.subject || "").trim() || null,
           participants: parsed.map((p) => ({
             phone: p.phone,
+            ...(p.lid ? { lid: p.lid } : {}),
             name: p.name || `+${p.phone}`,
             isAdmin: p.isAdmin,
             isSuperAdmin: p.isSuperAdmin,

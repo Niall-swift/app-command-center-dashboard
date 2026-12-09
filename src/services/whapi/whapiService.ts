@@ -827,11 +827,20 @@ export class WhapiService {
 
   async getGroupParticipants(
     groupPhone: string
-  ): Promise<Array<{ phone: string; name: string; isAdmin?: boolean; isSuperAdmin?: boolean }>> {
+  ): Promise<
+    Array<{
+      phone: string;
+      lid?: string | null;
+      name: string;
+      isAdmin?: boolean;
+      isSuperAdmin?: boolean;
+    }>
+  > {
     try {
       const res = await this.callZapiProxy<{
         participants?: Array<{
           phone: string;
+          lid?: string | null;
           name: string;
           isAdmin?: boolean;
           isSuperAdmin?: boolean;

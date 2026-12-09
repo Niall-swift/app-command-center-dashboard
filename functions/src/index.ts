@@ -670,7 +670,11 @@ export const onDashboardMessageSent = functions
       // 1. Enviar para WhatsApp e registrar messageId para confirmação de entrega/leitura (✓✓ azul)
       let targetRecipient = chatId;
       const isGroupChat = chatId.endsWith("-group") || chatId.includes("@g.us");
-      if (!/^(\d{10,15}|.+@lid|.+(-group|@g\.us))$/.test(chatId)) {
+      if (isGroupChat && chatId.includes("@g.us")) {
+        const parentSnap = await db.collection("chat").doc(chatId).get().catch(() => null);
+        const savedGroupPhone = String(parentSnap?.data()?.phone || "").trim();
+        targetRecipient = savedGroupPhone || chatId.replace(/@g\.us$/i, "-group");
+      } else if (!/^(\d{10,15}|.+@lid|.+(-group|@g\.us))$/.test(chatId)) {
         const parentSnap = await db.collection("chat").doc(chatId).get();
         const savedPhone = String(parentSnap.data()?.phone || parentSnap.data()?.chatLid || "").trim();
         if (savedPhone) targetRecipient = savedPhone;
@@ -678,6 +682,7 @@ export const onDashboardMessageSent = functions
 
       let zapiResp: any = null;
       let replyToZapiId = String(messageData.replyTo?.zapiMessageId || "").trim() || null;
+      let replyToFallbackId: string | null = null;
       if (messageData.replyTo?.id) {
         const quotedDocSnap = await db
           .collection("chat")
@@ -688,9 +693,17 @@ export const onDashboardMessageSent = functions
           .catch(() => null);
         if (quotedDocSnap?.exists) {
           const qData = quotedDocSnap.data() || {};
+          const primaryCandidate = String(
+            qData.zapiMessageId || qData.messageId || qData.zapiId || ""
+          ).trim();
+          const secondaryCandidate = String(qData.zapiZaapId || "").trim();
           if (!replyToZapiId) {
-            replyToZapiId =
-              String(qData.zapiMessageId || qData.zapiZaapId || "").trim() || null;
+            replyToZapiId = primaryCandidate || secondaryCandidate || null;
+          }
+          if (secondaryCandidate && secondaryCandidate !== replyToZapiId) {
+            replyToFallbackId = secondaryCandidate;
+          } else if (primaryCandidate && primaryCandidate !== replyToZapiId) {
+            replyToFallbackId = primaryCandidate;
           }
           const quotedChatPhone = String(qData.zapiChatPhone || "").trim();
           if (
@@ -704,9 +717,21 @@ export const onDashboardMessageSent = functions
       }
 
       const mentionedList = Array.isArray(messageData.mentioned)
-        ? messageData.mentioned
-            .map((v: unknown) => String(v || "").replace(/\D/g, ""))
-            .filter(Boolean)
+        ? Array.from(
+            new Set(
+              messageData.mentioned
+                .map((v: unknown) => {
+                  const s = String(v || "").trim();
+                  if (!s) return "";
+                  if (s.toLowerCase().endsWith("@lid")) {
+                    const digits = s.replace(/\D/g, "");
+                    return digits ? `${digits}@lid` : "";
+                  }
+                  return s.replace(/\D/g, "");
+                })
+                .filter(Boolean)
+            )
+          )
         : undefined;
       const mentionAllFlag = Boolean(messageData.mentionAll);
 
@@ -720,6 +745,7 @@ export const onDashboardMessageSent = functions
             fileName: messageData.mediaName || null,
             mimeType: messageData.mediaMimeType || null,
             replyToMessageId: replyToZapiId,
+            replyToFallbackId,
           }
         );
       } else {
@@ -730,37 +756,39 @@ export const onDashboardMessageSent = functions
           {
             ...(mentionedList && mentionedList.length > 0 ? { mentioned: mentionedList } : {}),
             ...(mentionAllFlag ? { mentionAll: true } : {}),
+            replyToFallbackId,
           }
         );
       }
 
       const zapiMsgId = String(zapiResp?.messageId || zapiResp?.id || "").trim() || null;
       const zapiZaapId = String(zapiResp?.zaapId || "").trim() || null;
-      await snapshot.ref
-        .set(
-          {
-            zapiMessageId: zapiMsgId,
-            zapiZaapId: zapiZaapId,
-            deliveryStatus: "SENT",
-            deliveryError: null,
-            replyQuoteWarning: zapiResp?._replyQuoteDropped
-              ? String(zapiResp?._replyQuoteError || "Z-API recusou citar a mensagem original")
-              : null,
-            deliveryUpdatedAtMs: Date.now(),
-          },
-          { merge: true }
-        )
-        .catch(() => undefined);
-
-      if (zapiMsgId || zapiZaapId) {
-        await indexZapiMessageForTracking({
-          messageId: zapiMsgId,
-          zaapId: zapiZaapId,
-          collectionPath: `chat/${chatId}/mensagens`,
-          docId: snapshot.id,
-          chatId,
-        });
-      }
+      await Promise.all([
+        snapshot.ref
+          .set(
+            {
+              zapiMessageId: zapiMsgId,
+              zapiZaapId: zapiZaapId,
+              deliveryStatus: "SENT",
+              deliveryError: null,
+              replyQuoteWarning: zapiResp?._replyQuoteDropped
+                ? String(zapiResp?._replyQuoteError || "Z-API recusou citar a mensagem original")
+                : null,
+              deliveryUpdatedAtMs: Date.now(),
+            },
+            { merge: true }
+          )
+          .catch(() => undefined),
+        zapiMsgId || zapiZaapId
+          ? indexZapiMessageForTracking({
+              messageId: zapiMsgId,
+              zaapId: zapiZaapId,
+              collectionPath: `chat/${chatId}/mensagens`,
+              docId: snapshot.id,
+              chatId,
+            })
+          : Promise.resolve(),
+      ]);
 
       // 2. Tentar replicar para o App (apenas conversas individuais, nunca grupos)
       const usersSnapshot = isGroupChat
@@ -1202,34 +1230,6 @@ export const whatsappWebhook = functions.runWith({
         return;
       }
 
-      // Deduplicação para mensagens enviadas por nós (painel, celular ou disparo de O.S.)
-      if (fromMe) {
-        const dedupIds = [incomingMsgId, incomingZaapId].filter(Boolean);
-        for (const rawId of dedupIds) {
-          const key = sanitizeIndexKey(rawId);
-          if (!key) continue;
-          const existingIdx = await db.collection("zapi_message_index").doc(key).get();
-          if (existingIdx.exists) {
-            res.status(200).send("Group message already synced");
-            return;
-          }
-        }
-        if (incomingMsgId) {
-          const dupSnap = await db
-            .collection("chat")
-            .doc(canonicalGroupId)
-            .collection("mensagens")
-            .where("zapiMessageId", "==", incomingMsgId)
-            .limit(1)
-            .get()
-            .catch(() => null);
-          if (dupSnap && !dupSnap.empty) {
-            res.status(200).send("Group message already synced");
-            return;
-          }
-        }
-      }
-
       const groupContent =
         text ||
         (mediaType === "image"
@@ -1242,10 +1242,121 @@ export const whatsappWebhook = functions.runWith({
           ? "🎥 Vídeo"
           : "📎 Mídia");
 
+      // Deduplicação robusta para mensagens enviadas por nós (painel, celular ou disparo de O.S.)
+      // Evita race condition onde o eco fromMe+fromApi chega antes do onDashboardMessageSent gravar o índice,
+      // o que duplicava a mensagem no grupo sem replyTo.
+      if (fromMe) {
+        const groupMsgCol = db
+          .collection("chat")
+          .doc(canonicalGroupId)
+          .collection("mensagens");
+
+        const checkGroupFromMeAlreadySynced = async (): Promise<boolean> => {
+          const dedupIds = [incomingMsgId, incomingZaapId].filter(Boolean);
+          for (const rawId of dedupIds) {
+            const key = sanitizeIndexKey(rawId);
+            if (!key) continue;
+            const existingIdx = await db.collection("zapi_message_index").doc(key).get();
+            if (existingIdx.exists) {
+              return true;
+            }
+          }
+          if (incomingMsgId) {
+            const dupSnap = await groupMsgCol
+              .where("zapiMessageId", "==", incomingMsgId)
+              .limit(1)
+              .get()
+              .catch(() => null);
+            if (dupSnap && !dupSnap.empty) {
+              return true;
+            }
+          }
+          if (incomingZaapId) {
+            const dupZaapSnap = await groupMsgCol
+              .where("zapiZaapId", "==", incomingZaapId)
+              .limit(1)
+              .get()
+              .catch(() => null);
+            if (dupZaapSnap && !dupZaapSnap.empty) {
+              return true;
+            }
+          }
+          const recentPanelSnap = await groupMsgCol
+            .orderBy("timestamp", "desc")
+            .limit(12)
+            .get()
+            .catch(() => null);
+          if (recentPanelSnap && !recentPanelSnap.empty) {
+            const nowMs = Date.now();
+            const normalizedIncomingText = String(groupContent || "").trim();
+            for (const docItem of recentPanelSnap.docs) {
+              const d = docItem.data() || {};
+              if (d.isAdmin !== true || d.isPrivate === true) continue;
+              const tsMs = d.timestamp?.toDate?.()?.getTime?.() || 0;
+              if (tsMs && nowMs - tsMs > 90 * 1000) continue;
+              const pendingNoId = !d.zapiMessageId && (d.source === "app" || fromApi);
+              const sameText = String(d.content || "").trim() === normalizedIncomingText;
+              const sameMedia = Boolean(mediaUrl && d.mediaUrl === mediaUrl);
+              if (pendingNoId && (sameText || sameMedia)) {
+                if (incomingMsgId || incomingZaapId) {
+                  await Promise.all([
+                    docItem.ref
+                      .set(
+                        {
+                          ...(incomingMsgId ? { zapiMessageId: incomingMsgId } : {}),
+                          ...(incomingZaapId ? { zapiZaapId: incomingZaapId } : {}),
+                        },
+                        { merge: true }
+                      )
+                      .catch(() => undefined),
+                    indexZapiMessageForTracking({
+                      messageId: incomingMsgId || null,
+                      zaapId: incomingZaapId || null,
+                      collectionPath: `chat/${canonicalGroupId}/mensagens`,
+                      docId: docItem.id,
+                      chatId: canonicalGroupId,
+                    }),
+                  ]);
+                }
+                return true;
+              }
+            }
+          }
+          return false;
+        };
+
+        if (await checkGroupFromMeAlreadySynced()) {
+          res.status(200).send("Group message already synced");
+          return;
+        }
+        if (fromApi) {
+          await new Promise((resolve) => setTimeout(resolve, 900));
+          if (await checkGroupFromMeAlreadySynced()) {
+            res.status(200).send("Group message already synced");
+            return;
+          }
+        }
+      }
+
       const groupName = contactChatName || "Grupo WhatsApp";
-      const rawParticipantPhone = String(
+      const rawParticipantField = String(
         messageData.participantPhone || messageData.participant || ""
-      ).replace(/\D/g, "");
+      ).trim();
+      const rawParticipantPhone = rawParticipantField.replace(/\D/g, "");
+      const rawParticipantLidField = String(
+        messageData.participantLid ||
+          messageData.senderLid ||
+          (rawParticipantField.toLowerCase().endsWith("@lid")
+            ? rawParticipantField
+            : "") ||
+          ""
+      ).trim();
+      const participantLidDigits = rawParticipantLidField.replace(/\D/g, "");
+      const participantLid = participantLidDigits
+        ? `${participantLidDigits}@lid`
+        : null;
+      const { mentioned: incomingMentioned, mentionAll: incomingMentionAll } =
+        extractWebhookMentioned(messageData);
       const participantLabel = fromMe
         ? fromApi
           ? "Painel AVL"
@@ -1253,12 +1364,12 @@ export const whatsappWebhook = functions.runWith({
         : cleanSenderName ||
           String(messageData.participantName || messageData.pushName || "").trim() ||
           rawParticipantPhone ||
+          participantLidDigits ||
           "Membro";
       const groupPhoto = String(messageData.photo || "").trim() || null;
       const groupReplyTo = await extractWebhookReplyTo(
         messageData,
-        canonicalGroupId,
-        participantLabel
+        canonicalGroupId
       );
 
       await logMessageToDashboard(
@@ -1281,7 +1392,10 @@ export const whatsappWebhook = functions.runWith({
           clearUnread: fromMe && !fromApi,
           replyTo: groupReplyTo,
           isGroup: true,
-          senderPhone: rawParticipantPhone || null,
+          senderPhone: rawParticipantPhone || participantLidDigits || null,
+          senderLid: participantLid,
+          mentioned: incomingMentioned,
+          mentionAll: incomingMentionAll,
           lastMessagePrefix: !fromMe && participantLabel ? `${participantLabel}: ` : undefined,
           phoneValue: canonicalGroupId,
           zapiChatPhone: canonicalGroupId,
@@ -1937,6 +2051,9 @@ interface DashboardMediaMeta {
   phoneValue?: string | null;
   isGroup?: boolean;
   senderPhone?: string | null;
+  senderLid?: string | null;
+  mentioned?: string[];
+  mentionAll?: boolean;
   lastMessagePrefix?: string;
   zapiChatPhone?: string | null;
 }
@@ -2232,6 +2349,75 @@ function extractZapiIds(resp: any): {
   };
 }
 
+function normalizeWebhookMentionEntry(entry: unknown): string {
+  if (!entry) return "";
+  if (typeof entry === "object") {
+    const obj = entry as Record<string, unknown>;
+    const preferred = obj.phone || obj.id || obj.jid || obj.lid;
+    return normalizeWebhookMentionEntry(preferred);
+  }
+  const raw = String(entry).trim();
+  if (!raw) return "";
+  if (raw.toLowerCase().endsWith("@lid")) {
+    const digits = raw.replace(/\D/g, "");
+    return digits ? `${digits}@lid` : "";
+  }
+  return raw.replace(/\D/g, "");
+}
+
+function extractWebhookMentioned(messageData: any): {
+  mentioned: string[];
+  mentionAll: boolean;
+} {
+  const candidates: unknown[] = [];
+  const pushArr = (val: unknown) => {
+    if (Array.isArray(val)) candidates.push(...val);
+  };
+
+  pushArr(messageData?.mentioned);
+  pushArr(messageData?.mentions);
+  pushArr(messageData?.mentionedJid);
+  pushArr(messageData?.text?.mentionedJid);
+  pushArr(messageData?.text?.mentioned);
+  pushArr(messageData?.image?.mentionedJid);
+  pushArr(messageData?.image?.mentioned);
+  pushArr(messageData?.video?.mentionedJid);
+  pushArr(messageData?.video?.mentioned);
+  pushArr(messageData?.document?.mentionedJid);
+  pushArr(messageData?.document?.mentioned);
+  pushArr(messageData?.audio?.mentionedJid);
+  pushArr(messageData?.contextInfo?.mentionedJid);
+  pushArr(messageData?.message?.extendedTextMessage?.contextInfo?.mentionedJid);
+  pushArr(messageData?.message?.imageMessage?.contextInfo?.mentionedJid);
+  pushArr(messageData?.message?.videoMessage?.contextInfo?.mentionedJid);
+  pushArr(messageData?.message?.documentMessage?.contextInfo?.mentionedJid);
+  pushArr(messageData?.message?.audioMessage?.contextInfo?.mentionedJid);
+
+  const normalized = Array.from(
+    new Set(candidates.map(normalizeWebhookMentionEntry).filter(Boolean))
+  );
+
+  const rawText = String(
+    messageData?.text?.message ||
+      messageData?.text?.caption ||
+      messageData?.image?.caption ||
+      messageData?.video?.caption ||
+      messageData?.document?.caption ||
+      messageData?.message?.conversation ||
+      messageData?.message?.extendedTextMessage?.text ||
+      (typeof messageData?.message === "string" ? messageData.message : "") ||
+      ""
+  );
+
+  const mentionAll = Boolean(
+    messageData?.mentionAll ||
+      messageData?.text?.mentionAll ||
+      /(?:^|\s)@(?:all|todos)\b/i.test(rawText)
+  );
+
+  return { mentioned: normalized, mentionAll };
+}
+
 async function extractWebhookReplyTo(
   messageData: any,
   chatDocId: string,
@@ -2240,23 +2426,41 @@ async function extractWebhookReplyTo(
   const quotedObj =
     messageData?.quotedMsg ||
     messageData?.quotedMessage ||
+    messageData?.text?.quotedMsg ||
     messageData?.contextInfo?.quotedMessage ||
+    messageData?.message?.extendedTextMessage?.contextInfo?.quotedMessage ||
     null;
 
   const quotedZapiId = String(
     messageData?.referenceMessageId ||
       messageData?.quotedMessageId ||
       messageData?.quotedMsgId ||
+      messageData?.text?.referenceMessageId ||
+      messageData?.image?.referenceMessageId ||
+      messageData?.video?.referenceMessageId ||
+      messageData?.audio?.referenceMessageId ||
+      messageData?.document?.referenceMessageId ||
+      messageData?.sticker?.referenceMessageId ||
       messageData?.contextInfo?.stanzaId ||
       messageData?.message?.extendedTextMessage?.contextInfo?.stanzaId ||
+      messageData?.message?.imageMessage?.contextInfo?.stanzaId ||
+      messageData?.message?.videoMessage?.contextInfo?.stanzaId ||
+      messageData?.message?.audioMessage?.contextInfo?.stanzaId ||
+      messageData?.message?.documentMessage?.contextInfo?.stanzaId ||
       quotedObj?.messageId ||
       quotedObj?.stanzaId ||
+      quotedObj?.key?.id ||
       (typeof quotedObj?.id === "string" ? quotedObj.id : "") ||
       ""
   ).trim();
   const quotedZaapId = String(
     messageData?.referenceZaapId ||
       messageData?.quotedZaapId ||
+      messageData?.text?.referenceZaapId ||
+      messageData?.image?.referenceZaapId ||
+      messageData?.video?.referenceZaapId ||
+      messageData?.audio?.referenceZaapId ||
+      messageData?.document?.referenceZaapId ||
       quotedObj?.zaapId ||
       ""
   ).trim();
@@ -2267,6 +2471,11 @@ async function extractWebhookReplyTo(
       quotedObj?.caption ||
       quotedObj?.message ||
       quotedObj?.conversation ||
+      quotedObj?.extendedTextMessage?.text ||
+      quotedObj?.imageMessage?.caption ||
+      quotedObj?.videoMessage?.caption ||
+      quotedObj?.documentMessage?.fileName ||
+      quotedObj?.documentMessage?.title ||
       ""
   ).trim();
 
@@ -2335,11 +2544,59 @@ async function extractWebhookReplyTo(
     };
   }
 
-  const inlineSender = String(
+  const quotedParticipantRaw = String(
+    quotedObj?.participant ||
+      quotedObj?.participantPhone ||
+      quotedObj?.senderPhone ||
+      quotedObj?.senderLid ||
+      messageData?.referenceParticipant ||
+      messageData?.quotedParticipant ||
+      messageData?.contextInfo?.participant ||
+      messageData?.message?.extendedTextMessage?.contextInfo?.participant ||
+      messageData?.message?.imageMessage?.contextInfo?.participant ||
+      messageData?.message?.videoMessage?.contextInfo?.participant ||
+      messageData?.message?.audioMessage?.contextInfo?.participant ||
+      messageData?.message?.documentMessage?.contextInfo?.participant ||
+      ""
+  ).trim();
+  const quotedParticipantDigits = quotedParticipantRaw.replace(/\D/g, "");
+
+  let resolvedParticipantName = String(
     quotedObj?.senderName ||
       quotedObj?.participantName ||
       quotedObj?.pushName ||
-      (quotedObj?.fromMe ? "Atendente" : fallbackSenderName || "Cliente")
+      ""
+  ).trim();
+
+  if (!resolvedParticipantName && quotedParticipantDigits) {
+    const byPhoneSnap = await msgCol
+      .where("senderPhone", "==", quotedParticipantDigits)
+      .limit(1)
+      .get()
+      .catch(() => null);
+    const hitData = byPhoneSnap && !byPhoneSnap.empty ? byPhoneSnap.docs[0].data() : null;
+    if (hitData?.user && hitData.user !== "Membro") {
+      resolvedParticipantName = String(hitData.user);
+    } else if (quotedParticipantRaw.toLowerCase().endsWith("@lid")) {
+      const byLidSnap = await msgCol
+        .where("senderLid", "==", `${quotedParticipantDigits}@lid`)
+        .limit(1)
+        .get()
+        .catch(() => null);
+      const lidData = byLidSnap && !byLidSnap.empty ? byLidSnap.docs[0].data() : null;
+      if (lidData?.user && lidData.user !== "Membro") {
+        resolvedParticipantName = String(lidData.user);
+      }
+    }
+  }
+
+  const inlineSender = String(
+    resolvedParticipantName ||
+      (quotedObj?.fromMe
+        ? "Atendente"
+        : quotedParticipantDigits
+          ? `+${quotedParticipantDigits}`
+          : fallbackSenderName || "Mensagem")
   ).trim();
 
   return {
@@ -2463,6 +2720,11 @@ async function logMessageToDashboard(
             : "AVL Bot"
           : firstName || "Cliente"),
       ...(mediaMeta?.senderPhone ? { senderPhone: mediaMeta.senderPhone } : {}),
+      ...(mediaMeta?.senderLid ? { senderLid: mediaMeta.senderLid } : {}),
+      ...(mediaMeta && Array.isArray(mediaMeta.mentioned) && mediaMeta.mentioned.length > 0
+        ? { mentioned: mediaMeta.mentioned }
+        : {}),
+      ...(mediaMeta?.mentionAll ? { mentionAll: true } : {}),
       content,
       timestamp: serverTimestamp,
       isAdmin,
@@ -2480,8 +2742,8 @@ async function logMessageToDashboard(
       ...(isAdmin ? { deliveryStatus: "SENT" } : {}),
     });
 
-    // Indexa mensagens enviadas pelo celular/bot para atualizar ticks (✓✓ azul) e evitar duplicação
-    if (isAdmin && (mediaMeta?.zapiMessageId || mediaMeta?.zapiZaapId)) {
+    // Indexa mensagens do painel, celular e grupos para resolução de respostas/citações e ticks
+    if (mediaMeta?.zapiMessageId || mediaMeta?.zapiZaapId) {
       await indexZapiMessageForTracking({
         messageId: mediaMeta.zapiMessageId,
         zaapId: mediaMeta.zapiZaapId,

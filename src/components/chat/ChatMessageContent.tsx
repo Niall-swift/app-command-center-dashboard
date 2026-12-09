@@ -116,6 +116,44 @@ function highlightSegment(
   );
 }
 
+function buildMentionLookupCandidates(rawHandle: string): string[] {
+  const cleaned = rawHandle.trim();
+  if (!cleaned) return [];
+  const lower = cleaned.toLowerCase();
+  const baseDigits = cleaned.replace(/@(lid|s\.whatsapp\.net|c\.us)$/i, '').replace(/\D/g, '');
+  const candidates: string[] = [cleaned];
+  if (lower.endsWith('@lid') && baseDigits) {
+    candidates.push(`${baseDigits}@lid`);
+  }
+  if (baseDigits && baseDigits !== cleaned) {
+    candidates.push(baseDigits);
+  }
+  if (!lower.endsWith('@lid') && baseDigits) {
+    if (baseDigits.startsWith('55') && baseDigits.length >= 12) {
+      const local = baseDigits.slice(2);
+      candidates.push(local);
+      if (baseDigits.length === 13 && local[2] === '9') {
+        const no9 = `55${local.slice(0, 2)}${local.slice(3)}`;
+        candidates.push(no9, no9.slice(2));
+      } else if (baseDigits.length === 12) {
+        const with9 = `55${local.slice(0, 2)}9${local.slice(2)}`;
+        candidates.push(with9, with9.slice(2));
+      }
+    } else if (!baseDigits.startsWith('55') && (baseDigits.length === 10 || baseDigits.length === 11)) {
+      const with55 = `55${baseDigits}`;
+      candidates.push(with55);
+      if (baseDigits.length === 11 && baseDigits[2] === '9') {
+        const no9Local = `${baseDigits.slice(0, 2)}${baseDigits.slice(3)}`;
+        candidates.push(`55${no9Local}`, no9Local);
+      } else if (baseDigits.length === 10) {
+        const with9Local = `${baseDigits.slice(0, 2)}9${baseDigits.slice(2)}`;
+        candidates.push(`55${with9Local}`, with9Local);
+      }
+    }
+  }
+  return Array.from(new Set(candidates.filter(Boolean)));
+}
+
 function resolveMentionDisplay(
   rawMention: string,
   mentionLookup?: Record<string, string>
@@ -125,13 +163,70 @@ function resolveMentionDisplay(
     return '@todos';
   }
   if (mentionLookup) {
-    if (mentionLookup[handle]) return `@${mentionLookup[handle]}`;
-    const without55 = handle.startsWith('55') && handle.length >= 12 ? handle.slice(2) : handle;
-    const with55 = !handle.startsWith('55') ? `55${handle}` : handle;
-    if (mentionLookup[without55]) return `@${mentionLookup[without55]}`;
-    if (mentionLookup[with55]) return `@${mentionLookup[with55]}`;
+    for (const candidate of buildMentionLookupCandidates(handle)) {
+      if (mentionLookup[candidate]) {
+        return `@${mentionLookup[candidate]}`;
+      }
+    }
+  }
+  if (/@(lid|s\.whatsapp\.net|c\.us)$/i.test(handle)) {
+    return `@${handle.replace(/@(lid|s\.whatsapp\.net|c\.us)$/i, '')}`;
   }
   return rawMention;
+}
+
+function getUnlistedMentionChips(
+  message: Message,
+  renderedText: string,
+  mentionLookup?: Record<string, string>
+): string[] {
+  const chips: string[] = [];
+  if (message.mentionAll && !/@(?:all|todos)\b/i.test(renderedText)) {
+    chips.push('@todos');
+  }
+  if (Array.isArray(message.mentioned) && message.mentioned.length > 0) {
+    for (const rawTarget of message.mentioned) {
+      const normalized = String(rawTarget || '').trim();
+      if (!normalized) continue;
+      const bareDigits = normalized.replace(/@(lid|s\.whatsapp\.net|c\.us)$/i, '').replace(/\D/g, '');
+      const alreadyInText =
+        renderedText.includes(`@${normalized}`) ||
+        (bareDigits ? renderedText.includes(`@${bareDigits}`) : false);
+      if (alreadyInText) continue;
+      const display = resolveMentionDisplay(`@${normalized}`, mentionLookup);
+      if (!chips.includes(display)) {
+        chips.push(display);
+      }
+    }
+  }
+  return chips;
+}
+
+function renderExtraMentionChips(
+  message: Message,
+  renderedText: string,
+  fromMe: boolean,
+  mentionLookup?: Record<string, string>,
+  marginClass = 'mt-1'
+): React.ReactNode {
+  const extraChips = getUnlistedMentionChips(message, renderedText, mentionLookup);
+  if (extraChips.length === 0) return null;
+  return (
+    <div className={`flex flex-wrap gap-1 ${marginClass}`}>
+      {extraChips.map((chip) => (
+        <span
+          key={chip}
+          className={`inline-block px-1.5 py-0.5 rounded font-semibold text-[11px] ${
+            fromMe
+              ? 'bg-white/20 text-white'
+              : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+          }`}
+        >
+          {chip}
+        </span>
+      ))}
+    </div>
+  );
 }
 
 function renderInlineWhatsAppText(
@@ -141,7 +236,7 @@ function renderInlineWhatsAppText(
   mentionLookup?: Record<string, string>
 ): React.ReactNode[] {
   const tokenRegex =
-    /(https?:\/\/[^\s]+|\*[^*\n]+\*|_[^_\n]+_|~[^~\n]+~|`[^`\n]+`|@(?:all|todos|\d{8,16})\b)/gi;
+    /(https?:\/\/[^\s]+|\*[^*\n]+\*|_[^_\n]+_|~[^~\n]+~|`[^`\n]+`|@(?:all|todos|\d{6,20}(?:@(?:lid|s\.whatsapp\.net|c\.us))?)(?![\w@]))/gi;
   const parts: React.ReactNode[] = [];
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -641,6 +736,7 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
                   {renderInlineWhatsAppText(captionText, fromMe, highlightQuery, mentionLookup)}
                 </p>
               )}
+              {renderExtraMentionChips(message, showCaption ? captionText : '', fromMe, mentionLookup)}
             </div>
           )}
 
@@ -677,6 +773,7 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
                   {renderInlineWhatsAppText(captionText, fromMe, highlightQuery, mentionLookup)}
                 </p>
               )}
+              {renderExtraMentionChips(message, showCaption ? captionText : '', fromMe, mentionLookup)}
             </div>
           )}
 
@@ -693,6 +790,7 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
                   {renderInlineWhatsAppText(captionText, fromMe, highlightQuery, mentionLookup)}
                 </p>
               )}
+              {renderExtraMentionChips(message, showCaption ? captionText : '', fromMe, mentionLookup)}
             </div>
           )}
 
@@ -764,14 +862,23 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
                   {renderInlineWhatsAppText(captionText, fromMe, highlightQuery, mentionLookup)}
                 </p>
               )}
+              {renderExtraMentionChips(
+                message,
+                docCaptionVisible ? captionText : '',
+                fromMe,
+                mentionLookup
+              )}
             </div>
           )}
 
           {/* 5. TEXTO PURO */}
           {(!message.mediaType || !message.mediaUrl) && (
-            <p className={`${textSizeClass} leading-relaxed whitespace-pre-wrap break-words`}>
-              {renderInlineWhatsAppText(captionText, fromMe, highlightQuery, mentionLookup)}
-            </p>
+            <>
+              <p className={`${textSizeClass} leading-relaxed whitespace-pre-wrap break-words`}>
+                {renderInlineWhatsAppText(captionText, fromMe, highlightQuery, mentionLookup)}
+              </p>
+              {renderExtraMentionChips(message, captionText, fromMe, mentionLookup, 'mt-1.5')}
+            </>
           )}
 
           {/* Ação rápida: Cadastrar Cliente no ISPFY quando formulário for preenchido */}
@@ -898,10 +1005,10 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
         )}
         {message.replyQuoteWarning && (
           <span
-            className="text-[9px] text-amber-300 ml-1"
+            className="text-[9px] font-semibold text-amber-200 bg-amber-500/25 px-1.5 py-0.5 rounded ml-1"
             title={`Aviso ao citar no WhatsApp: ${message.replyQuoteWarning}`}
           >
-            ⚠️
+            ⚠️ sem citação WA
           </span>
         )}
       </div>

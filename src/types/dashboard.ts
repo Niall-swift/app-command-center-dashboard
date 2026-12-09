@@ -48,6 +48,7 @@ export interface Message {
   zapiMessageId?: string | null;
   zapiZaapId?: string | null;
   senderPhone?: string | null;
+  senderLid?: string | null;
   mentioned?: string[];
   mentionAll?: boolean;
   replyQuoteWarning?: string | null;

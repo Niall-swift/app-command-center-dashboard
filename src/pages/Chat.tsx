@@ -155,6 +155,40 @@ function isGenericChatName(name?: string): boolean {
   );
 }
 
+function registerMentionAlias(
+  target: Record<string, string>,
+  rawKey: string | null | undefined,
+  name: string,
+  overwrite = false
+): void {
+  const trimmed = String(rawKey || '').trim();
+  if (!trimmed || !name) return;
+  const assign = (k: string) => {
+    if (k && (overwrite || !target[k])) target[k] = name;
+  };
+  assign(trimmed);
+  const digits = trimmed.replace(/\D/g, '');
+  if (!digits) return;
+  assign(digits);
+  if (trimmed.toLowerCase().endsWith('@lid')) {
+    assign(`${digits}@lid`);
+    return;
+  }
+  if (digits.startsWith('55') && (digits.length === 12 || digits.length === 13)) {
+    const local = digits.slice(2);
+    assign(local);
+    if (digits.length === 13 && local[2] === '9') {
+      const no9 = `55${local.slice(0, 2)}${local.slice(3)}`;
+      assign(no9);
+      assign(no9.slice(2));
+    } else if (digits.length === 12) {
+      const with9 = `55${local.slice(0, 2)}9${local.slice(2)}`;
+      assign(with9);
+      assign(with9.slice(2));
+    }
+  }
+}
+
 const CHAT_SELECTED_STORAGE_KEY = 'avl_chat_last_selected_id';
 
 interface ChatProps {
@@ -688,6 +722,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
           zapiMessageId: data.zapiMessageId || data.messageId || data.zapiId || null,
           zapiZaapId: data.zapiZaapId || null,
           senderPhone: data.senderPhone ? String(data.senderPhone) : null,
+          senderLid: data.senderLid ? String(data.senderLid) : null,
           mentioned: Array.isArray(data.mentioned) ? data.mentioned : undefined,
           mentionAll: Boolean(data.mentionAll),
           replyQuoteWarning: data.replyQuoteWarning ? String(data.replyQuoteWarning) : null,
@@ -703,9 +738,52 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
         };
       });
 
+      const byMsgLookup = new Map<string, Message>();
+      for (const m of messages) {
+        if (m.id) byMsgLookup.set(m.id, m);
+        if (m.zapiMessageId) byMsgLookup.set(String(m.zapiMessageId), m);
+        if (m.zapiZaapId) byMsgLookup.set(String(m.zapiZaapId), m);
+      }
+
+      const hydratedMessages = messages.map((m) => {
+        if (!m.replyTo) return m;
+        const target =
+          (m.replyTo.id ? byMsgLookup.get(String(m.replyTo.id)) : undefined) ||
+          (m.replyTo.zapiMessageId ? byMsgLookup.get(String(m.replyTo.zapiMessageId)) : undefined);
+        if (!target) return m;
+        const needsUserFix =
+          !m.replyTo.user ||
+          m.replyTo.user === 'Mensagem' ||
+          m.replyTo.user === 'Cliente' ||
+          m.replyTo.user === 'Membro' ||
+          (m.replyTo.user === m.user && target.user !== m.user);
+        const needsContentFix =
+          !m.replyTo.content ||
+          m.replyTo.content === 'Mensagem respondida' ||
+          m.replyTo.content === 'Mensagem';
+        const needsIdFix = m.replyTo.id !== target.id;
+        if (!needsUserFix && !needsContentFix && !needsIdFix) return m;
+        return {
+          ...m,
+          replyTo: {
+            ...m.replyTo,
+            id: target.id,
+            zapiMessageId:
+              target.zapiMessageId || target.zapiZaapId || m.replyTo.zapiMessageId || null,
+            user: needsUserFix
+              ? target.user || (target.fromMe ? 'Atendente' : 'Membro')
+              : m.replyTo.user,
+            content: needsContentFix
+              ? (target.content || (target.mediaType ? '📎 Mídia' : 'Mensagem')).slice(0, 140)
+              : m.replyTo.content,
+            fromMe: Boolean(target.fromMe),
+          },
+        };
+      });
+
       setClientMessages((prev) => ({
         ...prev,
-        [selectedClientId]: messages,
+        [selectedClientId]: hydratedMessages,
       }));
     });
 
@@ -1694,39 +1772,90 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
     };
   }, [selectedClient?.id, selectedClient?.isGroup, groupParticipantsByChatId]);
 
+  const knownContactAliases = useMemo<Record<string, string>>(() => {
+    const map: Record<string, string> = {};
+    for (const c of clients) {
+      if (c.isGroup) continue;
+      const name = String(c.name || '').trim();
+      if (!name || isGenericChatName(name) || /^[\d\s()+-]+$/.test(name)) continue;
+      registerMentionAlias(map, c.phone, name);
+      registerMentionAlias(map, c.id, name);
+    }
+    return map;
+  }, [clients]);
+
   const activeGroupParticipants = useMemo<GroupMentionCandidate[]>(() => {
     if (!selectedClient?.isGroup) return [];
     const byPhone = new Map<string, GroupMentionCandidate>();
     for (const p of groupParticipantsByChatId[selectedClient.id] || []) {
       const clean = p.phone.replace(/\D/g, '');
-      if (clean) byPhone.set(clean, { ...p, phone: clean });
+      const cleanLid = p.lid ? `${p.lid.replace(/\D/g, '')}@lid` : null;
+      const lidDigits = cleanLid ? cleanLid.replace(/\D/g, '') : '';
+      if (!clean && !lidDigits) continue;
+      const key = clean || lidDigits;
+      const resolvedName =
+        p.name && !p.name.startsWith('+') && !/^[\d\s()+-]+$/.test(p.name)
+          ? p.name
+          : knownContactAliases[clean] ||
+            (cleanLid ? knownContactAliases[cleanLid] : undefined) ||
+            (lidDigits ? knownContactAliases[lidDigits] : undefined) ||
+            p.name ||
+            `+${key}`;
+      byPhone.set(key, { ...p, phone: key, lid: cleanLid, name: resolvedName });
     }
     for (const msg of currentMessages) {
       const clean = String(msg.senderPhone || '').replace(/\D/g, '');
-      if (!clean) continue;
-      const existing = byPhone.get(clean);
+      const msgLid = msg.senderLid ? `${msg.senderLid.replace(/\D/g, '')}@lid` : null;
+      const msgLidDigits = msgLid ? msgLid.replace(/\D/g, '') : '';
+      const key = clean || msgLidDigits;
+      if (!key) continue;
+      const existing =
+        byPhone.get(key) || (msgLidDigits ? byPhone.get(msgLidDigits) : undefined);
       const niceName =
-        msg.user && !/^[\d\s()+-]+$/.test(msg.user) && msg.user !== 'Membro'
+        (msg.user && !/^[\d\s()+-]+$/.test(msg.user) && msg.user !== 'Membro'
           ? msg.user
-          : '';
+          : '') ||
+        knownContactAliases[clean] ||
+        (msgLid ? knownContactAliases[msgLid] : '') ||
+        '';
       if (!existing) {
-        byPhone.set(clean, { phone: clean, name: niceName || `+${clean}` });
-      } else if (niceName && existing.name.startsWith('+')) {
-        byPhone.set(clean, { ...existing, name: niceName });
+        byPhone.set(key, {
+          phone: key,
+          lid: msgLid,
+          name: niceName || `+${key}`,
+        });
+      } else {
+        const updatedName =
+          niceName && (existing.name.startsWith('+') || /^[\d\s()+-]+$/.test(existing.name))
+            ? niceName
+            : existing.name;
+        byPhone.set(existing.phone, {
+          ...existing,
+          lid: existing.lid || msgLid,
+          name: updatedName,
+        });
       }
     }
     return Array.from(byPhone.values()).sort((a, b) =>
       a.name.localeCompare(b.name, 'pt-BR')
     );
-  }, [selectedClient?.id, selectedClient?.isGroup, groupParticipantsByChatId, currentMessages]);
+  }, [
+    selectedClient?.id,
+    selectedClient?.isGroup,
+    groupParticipantsByChatId,
+    currentMessages,
+    knownContactAliases,
+  ]);
 
   const activeGroupMentionLookup = useMemo<Record<string, string>>(() => {
-    const map: Record<string, string> = {};
+    const map: Record<string, string> = { ...knownContactAliases };
     for (const p of activeGroupParticipants) {
-      map[p.phone] = p.name;
+      if (!p.name || p.name.startsWith('+') || /^[\d\s()+-]+$/.test(p.name)) continue;
+      registerMentionAlias(map, p.phone, p.name, true);
+      registerMentionAlias(map, p.lid, p.name, true);
     }
     return map;
-  }, [activeGroupParticipants]);
+  }, [activeGroupParticipants, knownContactAliases]);
 
   // Sincronização automática de visualização (✓✓ azul no WhatsApp do cliente + limpa não lida no celular)
   useEffect(() => {

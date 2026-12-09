@@ -11,11 +11,13 @@ export interface SendMediaOptions {
   fileName?: string | null;
   mimeType?: string | null;
   replyToMessageId?: string | null;
+  replyToFallbackId?: string | null;
 }
 
 export interface SendTextOptions {
   mentioned?: string[];
   mentionAll?: boolean;
+  replyToFallbackId?: string | null;
 }
 
 const PLACEHOLDER_CAPTIONS = new Set([
@@ -110,23 +112,48 @@ export class WhatsAppService {
   private async postWithReplyFallback(
     endpoint: string,
     payload: Record<string, any>,
-    timeout?: number
+    timeout?: number,
+    fallbackReplyId?: string | null
   ): Promise<any> {
     const config = timeout ? { timeout } : undefined;
+    const retryWithoutQuote = async (reason: string) => {
+      const altId = String(fallbackReplyId || "").trim();
+      if (altId && altId !== payload.messageId) {
+        try {
+          console.warn(
+            `⚠️ Z-API recusou messageId (${payload.messageId}) em ${endpoint}, tentando ID alternativo (${altId}).`
+          );
+          const withAlt = { ...payload, messageId: altId };
+          const altResp = await this.client.post(endpoint, withAlt, config);
+          const altErr = this.extractZapiError(altResp.data);
+          if (!altErr) return altResp.data;
+        } catch {
+          // Segue para fallback sem citação
+        }
+      }
+      console.warn(
+        `⚠️ Z-API recusou messageId em ${endpoint} (${reason}), reenviando sem citação.`
+      );
+      const withoutQuote = { ...payload };
+      delete withoutQuote.messageId;
+      const retryResp = await this.client.post(endpoint, withoutQuote, config);
+      const retryErr = this.extractZapiError(retryResp.data);
+      if (retryErr) {
+        throw new Error(`Z-API erro em ${endpoint}: ${retryErr}`);
+      }
+      return {
+        ...(retryResp.data || {}),
+        _replyQuoteDropped: true,
+        _replyQuoteError: reason.slice(0, 220),
+      };
+    };
+
     try {
       const response = await this.client.post(endpoint, payload, config);
       const bodyError = this.extractZapiError(response.data);
       if (bodyError) {
         if (payload.messageId) {
-          console.warn(`⚠️ Z-API recusou messageId em ${endpoint} (${bodyError}), reenviando sem citação.`);
-          const withoutQuote = { ...payload };
-          delete withoutQuote.messageId;
-          const retryResp = await this.client.post(endpoint, withoutQuote, config);
-          const retryErr = this.extractZapiError(retryResp.data);
-          if (retryErr) {
-            throw new Error(`Z-API erro em ${endpoint}: ${retryErr}`);
-          }
-          return { ...(retryResp.data || {}), _replyQuoteDropped: true, _replyQuoteError: bodyError };
+          return await retryWithoutQuote(bodyError);
         }
         throw new Error(`Z-API erro em ${endpoint}: ${bodyError}`);
       }
@@ -134,22 +161,14 @@ export class WhatsAppService {
     } catch (error: any) {
       if (payload.messageId) {
         const status = Number(error?.response?.status || 0);
-        const errPayload = JSON.stringify(error?.response?.data || error?.message || '');
+        const errPayload = JSON.stringify(error?.response?.data || error?.message || "");
         const shouldRetryWithoutQuote =
           status === 400 ||
           status === 404 ||
           status === 422 ||
           /messageId|quote|reply|not.?found|invalid/i.test(errPayload);
         if (shouldRetryWithoutQuote) {
-          console.warn(`⚠️ Z-API falhou com quote em ${endpoint} (HTTP ${status || '?'}), tentando sem citação.`);
-          const withoutQuote = { ...payload };
-          delete withoutQuote.messageId;
-          const retryResp = await this.client.post(endpoint, withoutQuote, config);
-          const retryErr = this.extractZapiError(retryResp.data);
-          if (retryErr) {
-            throw new Error(`Z-API erro em ${endpoint}: ${retryErr}`);
-          }
-          return { ...(retryResp.data || {}), _replyQuoteDropped: true, _replyQuoteError: errPayload.slice(0, 220) };
+          return await retryWithoutQuote(errPayload);
         }
       }
       throw error;
@@ -175,13 +194,30 @@ export class WhatsAppService {
         payload.mentionAll = true;
       } else if (Array.isArray(rawMentioned) && rawMentioned.length > 0) {
         const cleanedMentions = Array.from(
-          new Set(rawMentioned.map((m) => String(m || '').replace(/\D/g, '')).filter(Boolean))
+          new Set(
+            rawMentioned
+              .map((m) => {
+                const s = String(m || "").trim();
+                if (!s) return "";
+                if (s.toLowerCase().endsWith("@lid")) {
+                  const digits = s.replace(/\D/g, "");
+                  return digits ? `${digits}@lid` : "";
+                }
+                return s.replace(/\D/g, "");
+              })
+              .filter(Boolean)
+          )
         );
         if (cleanedMentions.length > 0) {
           payload.mentioned = cleanedMentions;
         }
       }
-      return await this.postWithReplyFallback('/send-text', payload);
+      return await this.postWithReplyFallback(
+        '/send-text',
+        payload,
+        undefined,
+        options?.replyToFallbackId
+      );
     } catch (error: any) {
       console.error('❌ Erro ao enviar mensagem WhatsApp:', error.response?.data || error.message);
       throw error;
@@ -234,6 +270,7 @@ export class WhatsAppService {
         /\.(pdf|docx?|xlsx?|pptx?|txt|csv|zip|rar|xml)(\?|$)/i.test(lower);
 
       const replyId = String(options?.replyToMessageId || "").trim();
+      const altReplyId = String(options?.replyToFallbackId || "").trim() || null;
 
       if (isAudio) {
         const payload: Record<string, any> = {
@@ -242,7 +279,7 @@ export class WhatsAppService {
           waveform: true,
         };
         if (replyId) payload.messageId = replyId;
-        const data = await this.postWithReplyFallback("/send-audio", payload, 60000);
+        const data = await this.postWithReplyFallback("/send-audio", payload, 60000, altReplyId);
         if (cleanCaption) {
           await this.sendTextMessage(formattedPhone, cleanCaption).catch(() => undefined);
         }
@@ -256,7 +293,7 @@ export class WhatsAppService {
         };
         if (cleanCaption) payload.caption = cleanCaption;
         if (replyId) payload.messageId = replyId;
-        return await this.postWithReplyFallback("/send-video", payload, 120000);
+        return await this.postWithReplyFallback("/send-video", payload, 120000, altReplyId);
       }
 
       if (isDocument) {
@@ -272,13 +309,13 @@ export class WhatsAppService {
         if (replyId) payload.messageId = replyId;
 
         try {
-          return await this.postWithReplyFallback(`/send-document/${ext}`, payload, 90000);
+          return await this.postWithReplyFallback(`/send-document/${ext}`, payload, 90000, altReplyId);
         } catch (docErr: any) {
           console.warn(
             `⚠️ Falha em /send-document/${ext}, tentando fallback /send-document:`,
             docErr.response?.data || docErr.message
           );
-          return await this.postWithReplyFallback("/send-document", payload, 90000);
+          return await this.postWithReplyFallback("/send-document", payload, 90000, altReplyId);
         }
       }
 
@@ -289,7 +326,7 @@ export class WhatsAppService {
       };
       if (cleanCaption) payload.caption = cleanCaption;
       if (replyId) payload.messageId = replyId;
-      return await this.postWithReplyFallback("/send-image", payload, 60000);
+      return await this.postWithReplyFallback("/send-image", payload, 60000, altReplyId);
     } catch (error: any) {
       console.error('❌ Erro ao enviar mídia WhatsApp:', error.response?.data || error.message);
       throw error;

@@ -84,6 +84,7 @@ function getBestAudioRecorderMime(): { mimeType: string; ext: string } {
 
 export interface GroupMentionCandidate {
   phone: string;
+  lid?: string | null;
   name: string;
   isAdmin?: boolean;
   isSuperAdmin?: boolean;
@@ -441,10 +442,12 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
       }
       for (const participant of groupParticipants) {
         const cleanDigits = participant.phone.replace(/\D/g, '');
+        const lidDigits = String(participant.lid || '').replace(/\D/g, '');
         if (
           !needle ||
           participant.name.toLowerCase().includes(needle) ||
-          cleanDigits.includes(needle)
+          cleanDigits.includes(needle) ||
+          (lidDigits && lidDigits.includes(needle))
         ) {
           list.push(participant);
         }
@@ -536,9 +539,31 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
       const mentioned = isGroupChat
         ? Array.from(
             new Set(
-              Array.from(textToSend.matchAll(/@(\d{8,16})\b/g)).map((m) => m[1])
+              Array.from(
+                textToSend.matchAll(/@(\d{6,20}(?:@(?:lid|s\.whatsapp\.net|c\.us))?)/gi)
+              ).map((m) => {
+                const rawToken = m[1];
+                if (rawToken.toLowerCase().endsWith('@lid')) {
+                  const lidDigits = rawToken.replace(/\D/g, '');
+                  return lidDigits ? `${lidDigits}@lid` : rawToken;
+                }
+                const digitsOnly = rawToken.replace(/\D/g, '');
+                const matchedParticipant = groupParticipants.find((p) => {
+                  const pPhone = p.phone.replace(/\D/g, '');
+                  const pLidDigits = String(p.lid || '').replace(/\D/g, '');
+                  return pPhone === digitsOnly || pLidDigits === digitsOnly;
+                });
+                if (
+                  matchedParticipant?.lid &&
+                  matchedParticipant.lid.replace(/\D/g, '') === digitsOnly &&
+                  matchedParticipant.phone.replace(/\D/g, '') === digitsOnly
+                ) {
+                  return matchedParticipant.lid;
+                }
+                return digitsOnly;
+              })
             )
-          )
+          ).filter(Boolean)
         : [];
       const ok = await onSend(textToSend, {
         isPrivate: privateFlag,
@@ -648,7 +673,12 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
                       <span className="font-semibold truncate">{cand.name}</span>
                     </span>
                     <span className="text-[10px] font-mono text-muted-foreground shrink-0">
-                      {cand.isAll ? '@all' : `+${cand.phone}`}
+                      {cand.isAll
+                        ? '@all'
+                        : cand.lid &&
+                            cand.phone.replace(/\D/g, '') === cand.lid.replace(/\D/g, '')
+                          ? `LID ${cand.phone.slice(-6)}`
+                          : `+${cand.phone}`}
                     </span>
                   </button>
                 ))}
