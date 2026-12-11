@@ -20,7 +20,8 @@ import {
   type OutageSirenSoundId,
 } from '@/utils/soundEngine';
 
-export type AccentPresetId = 'blue' | 'emerald' | 'violet' | 'amber' | 'rose' | 'graphite';
+export type BuiltInAccentPresetId = 'blue' | 'emerald' | 'violet' | 'amber' | 'rose' | 'graphite';
+export type AccentPresetId = BuiltInAccentPresetId | 'custom';
 export type DarkSurfaceMode = 'default' | 'oled';
 export type DensityMode = 'compact' | 'comfortable' | 'spacious';
 export type FontScaleMode = 'sm' | 'md' | 'lg';
@@ -119,6 +120,8 @@ export const WORKSPACE_MODES: WorkspaceModeConfig[] = [
 
 export interface UiPreferences {
   accent: AccentPresetId;
+  customAccentColor: string;
+  boldText: boolean;
   darkSurface: DarkSurfaceMode;
   density: DensityMode;
   fontScale: FontScaleMode;
@@ -166,7 +169,7 @@ export interface UiPreferences {
 }
 
 export interface AccentPresetConfig {
-  id: AccentPresetId;
+  id: BuiltInAccentPresetId;
   label: string;
   swatch: string;
   lightPrimary: string;
@@ -175,7 +178,7 @@ export interface AccentPresetConfig {
   darkForeground: string;
 }
 
-export const ACCENT_PRESETS: Record<AccentPresetId, AccentPresetConfig> = {
+export const ACCENT_PRESETS: Record<BuiltInAccentPresetId, AccentPresetConfig> = {
   blue: {
     id: 'blue',
     label: 'Azul',
@@ -238,8 +241,97 @@ export const RADIUS_VALUES: Record<RadiusMode, string> = {
   round: '1.1rem',
 };
 
+export function normalizeHexColor(raw: unknown, fallback = '#3B82F6'): string {
+  const cleaned = String(raw || '').trim();
+  const shortMatch = cleaned.match(/^#?([0-9a-f]{3})$/i);
+  if (shortMatch) {
+    const [r, g, b] = shortMatch[1].split('');
+    return `#${r}${r}${g}${g}${b}${b}`.toUpperCase();
+  }
+  const fullMatch = cleaned.match(/^#?([0-9a-f]{6})$/i);
+  if (fullMatch) {
+    return `#${fullMatch[1]}`.toUpperCase();
+  }
+  return fallback.toUpperCase();
+}
+
+function hexToRgb(hex: string): { r: number; g: number; b: number } {
+  const safe = normalizeHexColor(hex);
+  const num = parseInt(safe.slice(1), 16);
+  return {
+    r: (num >> 16) & 255,
+    g: (num >> 8) & 255,
+    b: num & 255,
+  };
+}
+
+function hexToHslString(hex: string): string {
+  const { r: r255, g: g255, b: b255 } = hexToRgb(hex);
+  const r = r255 / 255;
+  const g = g255 / 255;
+  const b = b255 / 255;
+
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  let h = 0;
+  let s = 0;
+
+  if (max !== min) {
+    const d = max - min;
+    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    switch (max) {
+      case r:
+        h = (g - b) / d + (g < b ? 6 : 0);
+        break;
+      case g:
+        h = (b - r) / d + 2;
+        break;
+      default:
+        h = (r - g) / d + 4;
+        break;
+    }
+    h /= 6;
+  }
+
+  return `${Math.round(h * 360)} ${Math.round(s * 100)}% ${Math.round(l * 100)}%`;
+}
+
+function getContrastingForegroundHsl(hex: string): string {
+  const { r, g, b } = hexToRgb(hex);
+  const toLinear = (channel: number) => {
+    const c = channel / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  const luminance = 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+  return luminance > 0.36 ? '222 47% 11%' : '0 0% 100%';
+}
+
+export function resolveAccentTokens(
+  accent: AccentPresetId,
+  customHex: string,
+  isDark: boolean
+): { swatch: string; primaryHsl: string; foregroundHsl: string } {
+  if (accent === 'custom') {
+    const swatch = normalizeHexColor(customHex);
+    return {
+      swatch,
+      primaryHsl: hexToHslString(swatch),
+      foregroundHsl: getContrastingForegroundHsl(swatch),
+    };
+  }
+  const preset = ACCENT_PRESETS[accent] || ACCENT_PRESETS.blue;
+  return {
+    swatch: preset.swatch,
+    primaryHsl: isDark ? preset.darkPrimary : preset.lightPrimary,
+    foregroundHsl: isDark ? preset.darkForeground : preset.lightForeground,
+  };
+}
+
 export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   accent: 'blue',
+  customAccentColor: '#3B82F6',
+  boldText: false,
   darkSurface: 'default',
   density: 'comfortable',
   fontScale: 'md',
@@ -287,7 +379,10 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
 };
 
 const STORAGE_PREFIX = 'avl_ui_preferences_v1_';
-const VALID_ACCENTS = new Set<AccentPresetId>(Object.keys(ACCENT_PRESETS) as AccentPresetId[]);
+const VALID_ACCENTS = new Set<AccentPresetId>([
+  ...(Object.keys(ACCENT_PRESETS) as BuiltInAccentPresetId[]),
+  'custom',
+]);
 const VALID_SURFACES = new Set<DarkSurfaceMode>(['default', 'oled']);
 const VALID_DENSITIES = new Set<DensityMode>(['compact', 'comfortable', 'spacious']);
 const VALID_SCALES = new Set<FontScaleMode>(['sm', 'md', 'lg']);
@@ -390,6 +485,12 @@ function sanitizePreferences(raw: unknown): UiPreferences {
       typeof obj.accent === 'string' && VALID_ACCENTS.has(obj.accent as AccentPresetId)
         ? (obj.accent as AccentPresetId)
         : DEFAULT_UI_PREFERENCES.accent,
+    customAccentColor: normalizeHexColor(
+      obj.customAccentColor,
+      DEFAULT_UI_PREFERENCES.customAccentColor
+    ),
+    boldText:
+      typeof obj.boldText === 'boolean' ? obj.boldText : DEFAULT_UI_PREFERENCES.boldText,
     darkSurface:
       typeof obj.darkSurface === 'string' && VALID_SURFACES.has(obj.darkSurface as DarkSurfaceMode)
         ? (obj.darkSurface as DarkSurfaceMode)
@@ -655,9 +756,11 @@ export const UiPreferencesProvider: React.FC<{ children: React.ReactNode }> = ({
   useEffect(() => {
     const root = document.documentElement;
     const isDark = resolvedTheme === 'dark';
-    const accentCfg = ACCENT_PRESETS[preferences.accent] || ACCENT_PRESETS.blue;
-    const primaryHsl = isDark ? accentCfg.darkPrimary : accentCfg.lightPrimary;
-    const primaryFgHsl = isDark ? accentCfg.darkForeground : accentCfg.lightForeground;
+    const { primaryHsl, foregroundHsl: primaryFgHsl } = resolveAccentTokens(
+      preferences.accent,
+      preferences.customAccentColor,
+      isDark
+    );
 
     root.style.setProperty('--primary', primaryHsl);
     root.style.setProperty('--primary-foreground', primaryFgHsl);
@@ -670,6 +773,7 @@ export const UiPreferencesProvider: React.FC<{ children: React.ReactNode }> = ({
     root.dataset.surface = preferences.darkSurface;
     root.dataset.density = preferences.density;
     root.dataset.fontScale = preferences.fontScale;
+    root.dataset.boldText = preferences.boldText ? 'true' : 'false';
     root.dataset.canvasPattern = preferences.canvasPattern;
     root.dataset.reducedMotion = preferences.reducedMotion ? 'true' : 'false';
     root.dataset.notificationStyle = preferences.notificationStyle;

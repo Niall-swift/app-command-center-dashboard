@@ -125,7 +125,12 @@ export interface Client {
   rouletteEnabled?: boolean;
   customNameLocked?: boolean;
   whatsappName?: string;
+  ispfyName?: string;
   isGroup?: boolean;
   ispfyClientId?: string | null;
   latestFormSubmission?: ChatFormSubmissionMeta | null;
+  presenceStatus?: 'COMPOSING' | 'RECORDING' | 'PAUSED' | 'AVAILABLE' | 'UNAVAILABLE' | string;
+  presenceUpdatedAtMs?: number;
+  presenceExpiresAtMs?: number;
+  presenceParticipantName?: string | null;
 }

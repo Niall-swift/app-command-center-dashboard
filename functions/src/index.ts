@@ -2,13 +2,15 @@ import * as functions from "firebase-functions/v1";
 import * as admin from "firebase-admin";
 import {ClientData, WelcomeMessageLog} from "./types";
 import { IspfyBackendService, serializeMultipartFormData } from "./ispfyBackendService";
-import { runJosueChat } from "./aiProxy";
+import { runJosueChatDetailed } from "./aiProxy";
+import { fetchUnifiedOpenInvoices } from "./services/invoicePdfServer";
 import { AiService } from "./services/aiService";
 import { WhatsAppService } from "./services/whatsappService";
 import { WhapiService } from "./whapiService";
 import { generateRaffleTicketImage } from "./receiptGenerator";
 import {
   buildBrPhoneVariants,
+  handleZapiChatPresenceCallback,
   indexZapiMessageForTracking,
   sanitizeIndexKey,
 } from "./zapiSuite";
@@ -1004,7 +1006,7 @@ export const sendUserChatNotification = functions.firestore
  * Modo Economia Firebase: usa URL direta hospedada pela Z-API (30 dias grátis, 0 MB no Storage)
  */
 export const whatsappWebhook = functions.runWith({
-  memory: "256MB",
+  memory: "512MB",
   timeoutSeconds: 60,
   secrets: ["GEMINI_API_KEY"],
 }).https.onRequest(async (req, res) => {
@@ -1017,11 +1019,16 @@ export const whatsappWebhook = functions.runWith({
     const payload = req.body || {};
     const messageData = payload.data || (payload.messages && payload.messages[0]) || payload;
 
-    // Ignora callbacks técnicos que não são mensagens recebidas/enviadas pelo aparelho
     const webhookEventType = String(payload.type || messageData.type || "").trim();
+    if (webhookEventType === "PresenceChatCallback") {
+      const presenceResult = await handleZapiChatPresenceCallback(db, payload);
+      res.status(200).json({ ok: true, ...presenceResult });
+      return;
+    }
+
+    // Ignora callbacks técnicos que não são mensagens recebidas/enviadas pelo aparelho
     if (
       webhookEventType === "DeliveryCallback" ||
-      webhookEventType === "PresenceChatCallback" ||
       webhookEventType === "MessageStatusCallback" ||
       webhookEventType === "ConnectedCallback" ||
       webhookEventType === "DisconnectedCallback"
@@ -1578,6 +1585,34 @@ export const whatsappWebhook = functions.runWith({
       return;
     }
 
+    // Deduplicação atômica de entrada contra reenvios/retentativas do webhook da Z-API
+    const incomingDedupRaw = incomingMsgId || incomingZaapId;
+    if (incomingDedupRaw) {
+      const incomingDedupKey = sanitizeIndexKey(incomingDedupRaw);
+      if (incomingDedupKey) {
+        try {
+          await db.collection("zapi_incoming_dedup").doc(incomingDedupKey).create({
+            chatId: cleanPhone,
+            messageId: incomingMsgId || null,
+            zaapId: incomingZaapId || null,
+            createdAtMs: Date.now(),
+          });
+        } catch (dedupErr: any) {
+          const isAlreadyExists =
+            dedupErr?.code === 6 ||
+            dedupErr?.code === "already-exists" ||
+            String(dedupErr?.message || "").includes("ALREADY_EXISTS");
+          if (isAlreadyExists) {
+            console.log(
+              `⏭️ [WA-WEBHOOK] Webhook duplicado ignorado para ${cleanPhone} (msgId=${incomingDedupRaw}).`
+            );
+            res.status(200).send("Already processed");
+            return;
+          }
+        }
+      }
+    }
+
     console.log(`📩 Mensagem processada de ${senderName} (${cleanPhone}): ${content} | Mídia: ${mediaUrl ? "SIM" : "NÃO"}`);
 
     const sessionRef = db.collection("bot_sessions").doc(cleanPhone);
@@ -1704,10 +1739,20 @@ export const whatsappWebhook = functions.runWith({
       }
     }
 
-    // --- ESTADO: AGUARDANDO CPF ---
+    const useJosueAutonomously =
+      !selectionId &&
+      hasAiKey &&
+      (chatData?.aiEnabled === true ||
+        (automationsCfg?.josueAutoReply === true && chatData?.aiEnabled !== false));
+
+    // --- ESTADO: AGUARDANDO CPF (apenas no fluxo de botões quando Josué autônomo NÃO assumiu) ---
     const isOnlyDigits = /^\d+$/.test((text || "").trim());
     const pureNumbers = (text || "").replace(/\D/g, "");
-    if (session?.state === "WAITING_FOR_CPF" || (isOnlyDigits && (pureNumbers.length === 11 || pureNumbers.length === 14))) {
+    const shouldHandleButtonCpfFlow =
+      session?.state === "WAITING_FOR_CPF" ||
+      (!useJosueAutonomously && isOnlyDigits && (pureNumbers.length === 11 || pureNumbers.length === 14));
+
+    if (shouldHandleButtonCpfFlow) {
       await waService.sendTextMessage(from, "🔍 Buscando cadastro no ISPFY...");
       const clienteByDocRaw = await ispfyService.buscarClientePorDocumento(pureNumbers);
       if (clienteByDocRaw) {
@@ -1744,12 +1789,6 @@ export const whatsappWebhook = functions.runWith({
     }
 
     // --- MODO JOSUÉ IA AUTÔNOMO (PER-CHAT OU GLOBAL SE LIGADO) ---
-    const useJosueAutonomously =
-      !selectionId &&
-      hasAiKey &&
-      (chatData?.aiEnabled === true ||
-        (automationsCfg?.josueAutoReply === true && chatData?.aiEnabled !== false));
-
     if (useJosueAutonomously && text) {
       try {
         const recentMsgsSnap = await db
@@ -1757,8 +1796,17 @@ export const whatsappWebhook = functions.runWith({
           .doc(cleanPhone)
           .collection("mensagens")
           .orderBy("timestamp", "desc")
-          .limit(10)
+          .limit(12)
           .get();
+
+        const latestStoredMsg = recentMsgsSnap.docs[0]?.data();
+        if (latestStoredMsg?.isAdmin === true && latestStoredMsg?.source === "josue_ai") {
+          console.log(
+            `⏭️ [Josué IA] Última mensagem já respondida pelo Josué para ${cleanPhone}, evitando duplicidade.`
+          );
+          res.status(200).send("OK");
+          return;
+        }
 
         const orderedMsgs = recentMsgsSnap.docs
           .map((d) => d.data())
@@ -1772,29 +1820,57 @@ export const whatsappWebhook = functions.runWith({
           orderedMsgs.push({ isAdmin: false, content: text });
         }
 
-        const outage = cliente
-          ? await ispfyService.verificarManutencaoAtivaNaRegiao(db, cliente.bairro, cliente.cidade)
-          : null;
-
         const contextLines = [
           `Telefone do contato: ${cleanPhone}`,
           cliente
             ? `Cliente identificado no ISPFY: ID=${cliente.id}, Nome=${clienteDisplayName}, CPF/CNPJ=${cliente.cpf_cnpj || "N/A"}, Bairro=${cliente.bairro || "N/A"}, Cidade=${cliente.cidade || "N/A"}`
-            : "Cliente ainda não vinculado a um CPF/CNPJ pelo telefone.",
-          outage
-            ? `ALERTA DE ROMPIMENTO REGIONAL ATIVO no bairro ${(outage.bairros || [outage.bairro]).join(", ")}: ${outage.titulo || outage.motivo || "Manutenção"} - ${outage.mensagem || outage.motivo || "Equipe em atuação"}`
-            : "",
+            : "Cliente ainda não vinculado automaticamente pelo telefone; se precisar consultar cadastro, faturas ou conexão, peça CPF/CNPJ se ainda não foi enviado na conversa.",
         ]
           .filter(Boolean)
           .join("\n");
 
-        const josueReply = await runJosueChat({
+        const josueResult = await runJosueChatDetailed({
           messages: orderedMsgs,
           clientName: firstName,
           contextInfo: contextLines,
+          phone: cleanPhone,
+          chatId: cleanPhone,
+          preloadedClient: cliente,
+          deliveryTarget: {
+            recipientPhone: from,
+            chatId: cleanPhone,
+            logMessage: async ({
+              text: toolMsgText,
+              mediaType: toolMediaType,
+              mediaUrl: toolMediaUrl,
+              fileName: toolFileName,
+              zapiMessageId: toolZapiMsgId,
+              zapiZaapId: toolZaapId,
+            }) => {
+              await logMessageToDashboard(
+                cleanPhone,
+                toolMsgText,
+                true,
+                "josue_ai",
+                undefined,
+                cliente,
+                toolMediaUrl || null,
+                toolMediaType || null,
+                {
+                  fileName: toolFileName || null,
+                  mimeType: toolMediaType === "document" ? "application/pdf" : null,
+                  zapiMessageId: toolZapiMsgId || null,
+                  zapiZaapId: toolZaapId || null,
+                  userLabel: "Josué IA",
+                  clearUnread: true,
+                }
+              );
+            },
+          },
         });
 
-        if (josueReply && josueReply.trim()) {
+        const josueReply = josueResult.text?.trim();
+        if (josueReply) {
           const josueSentResp = await waService.sendTextMessage(from, josueReply);
           await logMessageToDashboard(
             cleanPhone,
@@ -1802,11 +1878,20 @@ export const whatsappWebhook = functions.runWith({
             true,
             "josue_ai",
             undefined,
+            cliente,
             undefined,
             undefined,
-            undefined,
-            extractZapiIds(josueSentResp)
+            {
+              ...extractZapiIds(josueSentResp),
+              clearUnread: true,
+              userLabel: "Josué IA",
+            }
           );
+          res.status(200).send("OK");
+          return;
+        }
+
+        if (josueResult.sentPixCount > 0 || josueResult.sentPdfCount > 0) {
           res.status(200).send("OK");
           return;
         }
@@ -2677,6 +2762,10 @@ async function logMessageToDashboard(
 
     if (!isAdmin) {
       update.unreadCount = admin.firestore.FieldValue.increment(1);
+      update.presenceStatus = "AVAILABLE";
+      update.presenceUpdatedAtMs = Date.now();
+      update.presenceExpiresAtMs = 0;
+      update.presenceParticipantName = admin.firestore.FieldValue.delete();
       if (!hasLockedCustomName) {
         const incomingName = !isGenericContactName(safeFirstName) ? safeFirstName : "";
         const ispfyName = String(cliente?.razao || cliente?.nome_razao || cliente?.nome || "").trim();
@@ -2696,9 +2785,17 @@ async function logMessageToDashboard(
       if (!isGroupChat) {
         update.isOnline = true;
       }
-    } else if (source === "whatsapp_device" || isGroupChat) {
-      // Ao responder pelo celular (ou disparar em grupo via API), preserva nome do grupo/contato salvo
-      if (source === "whatsapp_device" && mediaMeta?.clearUnread !== false) {
+    } else if (
+      source === "whatsapp_device" ||
+      source === "josue_ai" ||
+      isGroupChat ||
+      mediaMeta?.clearUnread === true
+    ) {
+      // Ao responder pelo celular, Josué IA ou ação do sistema com clearUnread, zera não-lidas e preserva nome salvo
+      if (
+        mediaMeta?.clearUnread !== false &&
+        (source === "whatsapp_device" || source === "josue_ai" || mediaMeta?.clearUnread === true)
+      ) {
         update.unreadCount = 0;
       }
       if (!hasLockedCustomName && (!existingChat.exists || isGenericContactName(existingName))) {
@@ -2765,43 +2862,35 @@ async function handleInvoiceRequest(cliente: any, from: string, ispfyService: Is
   const firstName = nome.split(" ")[0];
   const cpf = String(cliente.cpf_cnpj || cliente.cnpj_cpf || "").trim();
 
-  let boletos = cpf
-    ? await ispfyService.consultarBoletosAssinante(cpf, { status: "aberto" }).catch(() => [])
-    : [];
+  const unifiedInvoices = await fetchUnifiedOpenInvoices(ispfyService, {
+    cpf: cpf || undefined,
+    clientId: cliente.id ? String(cliente.id) : undefined,
+  }).catch(() => []);
 
-  if (boletos.length === 0 && cliente.id) {
-    const faturasObj = await ispfyService.buscarFaturasAbertasPorCliente(cliente.id);
-    boletos = faturasObj.map((f: any) => ({
-      id: String(f.id),
-      vencimento: String(f.data_vencimento || ""),
-      valor: String(f.valor || ""),
-      linha: String(f.linha_digitavel || ""),
-      linkPublico: String(f.link_boleto || f.link || ""),
-      pix: String(f.pix_copia_cola || f.qr_code || ""),
-    }));
-  }
-
-  if (boletos.length === 0) {
+  if (unifiedInvoices.length === 0) {
     const msg = `✅ ${nome}, não encontrei faturas abertas em seu nome no ISPFY.`;
     await waService.sendTextMessage(from, msg);
     await logMessageToDashboard(targetPhone, msg, true, "system", firstName);
     return;
   }
 
-  await waService.sendTextMessage(from, `🗓️ Localizei *${boletos.length}* fatura(s) em aberto no sistema.`);
-  for (const fat of boletos.slice(0, 4)) {
-    const valorNum = Number(String(fat.valor || "0").replace(",", "."));
-    const valorFmt = Number.isFinite(valorNum) && valorNum > 0
-      ? valorNum.toFixed(2).replace(".", ",")
-      : fat.valor;
-    let msg = `📅 *Vencimento:* ${fat.vencimento}\n💰 *Valor:* R$ ${valorFmt}`;
-    if (fat.pix) msg += `\n\n💎 *PIX Copia e Cola:*\n${fat.pix}`;
-    if (fat.linha) msg += `\n\n📄 *Linha Digitável:*\n${fat.linha}`;
-    const fatLink = fat.linkPublico || fat.linkInterno;
-    if (fatLink && fatLink.startsWith("http")) msg += `\n\n💳 *Link do Boleto:*\n${fatLink}`;
+  await waService.sendTextMessage(from, `🗓️ Localizei *${unifiedInvoices.length}* fatura(s) em aberto no sistema.`);
+  for (const fat of unifiedInvoices.slice(0, 4)) {
+    let msg = `📅 *Vencimento:* ${fat.vencimentoBr}\n💰 *Valor:* ${fat.valorFormatted}`;
+    if (fat.pixCopiaCola) {
+      msg += `\n\n👇 *Para pagar via PIX:* toque e segure na mensagem abaixo para copiar o código:`;
+    }
+    if (fat.linhaDigitavel) msg += `\n\n📄 *Linha Digitável:*\n${fat.linhaDigitavel}`;
+    if (fat.linkPublico && fat.linkPublico.startsWith("http")) msg += `\n\n💳 *Link do Boleto:*\n${fat.linkPublico}`;
 
     await waService.sendTextMessage(from, msg);
     await logMessageToDashboard(targetPhone, msg, true, "system", firstName);
+
+    if (fat.pixCopiaCola) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      await waService.sendTextMessage(from, fat.pixCopiaCola);
+      await logMessageToDashboard(targetPhone, fat.pixCopiaCola, true, "system", firstName);
+    }
   }
 }
 

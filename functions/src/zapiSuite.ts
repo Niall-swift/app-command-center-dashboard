@@ -129,6 +129,196 @@ export async function indexZapiMessageForTracking(params: {
  * - Para Chave PIX simples (CPF/CNPJ/Email/Telefone/EVP): usa /send-button-pix
  * - Em qualquer falha (inclusive erro no corpo 200 da Z-API): fallback automático em /send-text.
  */
+const ZAPI_PRESENCE_STATES = new Set([
+  "COMPOSING",
+  "RECORDING",
+  "PAUSED",
+  "AVAILABLE",
+  "UNAVAILABLE",
+]);
+
+/**
+ * Processa eventos PresenceChatCallback (digitando, gravando áudio, online/offline)
+ * enviados pela Z-API tanto no webhook principal quanto no webhook de status.
+ */
+export async function handleZapiChatPresenceCallback(
+  db: FirebaseFirestore.Firestore,
+  payload: Record<string, any>
+): Promise<{ handled: boolean; chatId?: string; status?: string }> {
+  const data =
+    (payload?.data && typeof payload.data === "object" ? payload.data : payload) || {};
+  const rawStatus = String(data.status || payload?.status || "")
+    .toUpperCase()
+    .trim();
+
+  if (!ZAPI_PRESENCE_STATES.has(rawStatus)) {
+    return { handled: false };
+  }
+
+  const rawPhoneStr = String(
+    data.phone || payload?.phone || data.chatId || data.chat_id || ""
+  ).trim();
+  if (!rawPhoneStr) {
+    return { handled: false };
+  }
+
+  const isGroup =
+    data.isGroup === true ||
+    rawPhoneStr.includes("@g.us") ||
+    rawPhoneStr.endsWith("-group") ||
+    /^\d{8,}-\d+$/.test(rawPhoneStr.replace(/@.*/, ""));
+
+  let targetRef: FirebaseFirestore.DocumentReference | null = null;
+
+  if (isGroup) {
+    const canonicalGroupId = rawPhoneStr.includes("@g.us")
+      ? rawPhoneStr.replace(/@g\.us$/i, "-group")
+      : rawPhoneStr.endsWith("-group")
+      ? rawPhoneStr
+      : `${rawPhoneStr.replace(/[^0-9-]/g, "")}-group`;
+    const groupSnap = await db.collection("chat").doc(canonicalGroupId).get();
+    if (groupSnap.exists) {
+      targetRef = groupSnap.ref;
+    }
+  } else {
+    const rawChatLid = String(
+      data.chatLid || payload?.chatLid || (rawPhoneStr.includes("@lid") ? rawPhoneStr : "")
+    ).trim();
+    const rawDigits = rawPhoneStr.includes("@lid") ? "" : rawPhoneStr.replace(/\D/g, "");
+
+    if (rawChatLid) {
+      const lidSnap = await db
+        .collection("chat")
+        .where("chatLid", "==", rawChatLid)
+        .limit(5)
+        .get()
+        .catch(() => null);
+      const realDoc = lidSnap?.docs.find((d) => !d.id.includes("@lid"));
+      if (realDoc) targetRef = realDoc.ref;
+    }
+
+    let lookupVariants = rawDigits ? buildBrPhoneVariants(rawDigits) : [];
+    if (!targetRef && lookupVariants.length === 0 && rawChatLid) {
+      try {
+        const client = createZapiClient();
+        const resp = await client.get(`/contacts/${encodeURIComponent(rawChatLid)}`, {
+          timeout: 5000,
+        });
+        const resolvedPhone = String(resp.data?.phone || "").trim();
+        if (resolvedPhone && !resolvedPhone.includes("@lid")) {
+          lookupVariants = buildBrPhoneVariants(resolvedPhone);
+        }
+      } catch {
+        // segue silenciosamente se a Z-API não resolver @lid
+      }
+    }
+
+    if (!targetRef && lookupVariants.length > 0) {
+      const idSnaps = await db.getAll(...lookupVariants.map((v) => db.collection("chat").doc(v)));
+      const foundById = idSnaps.find((s) => s.exists);
+      if (foundById) {
+        targetRef = foundById.ref;
+      } else {
+        const fieldSnap = await db
+          .collection("chat")
+          .where("phone", "in", lookupVariants.slice(0, 10))
+          .limit(5)
+          .get()
+          .catch(() => null);
+        const realFieldDoc = fieldSnap?.docs.find((d) => !d.id.includes("@lid"));
+        if (realFieldDoc) targetRef = realFieldDoc.ref;
+      }
+    }
+  }
+
+  if (!targetRef) {
+    return { handled: true, status: rawStatus };
+  }
+
+  const nowMs = Date.now();
+  const isTransient = rawStatus === "COMPOSING" || rawStatus === "RECORDING";
+  const nextIsOnline =
+    rawStatus === "UNAVAILABLE"
+      ? false
+      : rawStatus === "AVAILABLE" ||
+        rawStatus === "COMPOSING" ||
+        rawStatus === "RECORDING" ||
+        rawStatus === "PAUSED"
+      ? true
+      : undefined;
+
+  let participantName = String(
+    data.participantName || data.senderName || data.pushName || ""
+  ).trim();
+  if (participantName.includes("@lid")) {
+    participantName = "";
+  }
+
+  await targetRef.set(
+    {
+      presenceStatus: rawStatus,
+      presenceUpdatedAtMs: nowMs,
+      presenceExpiresAtMs: isTransient ? nowMs + 25_000 : 0,
+      presenceParticipantName:
+        isGroup && isTransient && participantName
+          ? participantName
+          : admin.firestore.FieldValue.delete(),
+      ...(nextIsOnline !== undefined && !isGroup ? { isOnline: nextIsOnline } : {}),
+    },
+    { merge: true }
+  );
+
+  return { handled: true, chatId: targetRef.id, status: rawStatus };
+}
+
+async function sendZapiPixCopyBubbles(params: {
+  client: AxiosInstance;
+  formattedPhone: string;
+  pixCode: string;
+  headerMessage?: string;
+}): Promise<{
+  sent: boolean;
+  headerId?: string;
+  headerZaapId?: string;
+  codeId?: string;
+  codeZaapId?: string;
+  data?: unknown;
+  error?: string;
+}> {
+  const { client, formattedPhone, pixCode } = params;
+  const introMessage =
+    `${params.headerMessage ? `${params.headerMessage}\n\n` : ""}` +
+    `👇 *Para pagar via PIX:* toque e segure na mensagem seguinte para copiar o código e cole no *PIX Copia e Cola* do seu banco:`;
+
+  try {
+    const headerResp = await client.post("/send-text", {
+      phone: formattedPhone,
+      message: introMessage,
+    });
+    // Pequeno intervalo para garantir a ordem das bolhas no WhatsApp do cliente
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const codeResp = await client.post("/send-text", {
+      phone: formattedPhone,
+      message: pixCode,
+    });
+    return {
+      sent: true,
+      headerId: headerResp.data?.messageId || headerResp.data?.id,
+      headerZaapId: headerResp.data?.zaapId,
+      codeId: codeResp.data?.messageId || codeResp.data?.id,
+      codeZaapId: codeResp.data?.zaapId,
+      data: codeResp.data,
+    };
+  } catch (err: unknown) {
+    return {
+      sent: false,
+      error: axios.isAxiosError(err)
+        ? err.response?.data?.message || err.message
+        : "Erro ao enviar PIX.",
+    };
+  }
+}
+
 export async function sendZapiButtonPix(params: {
   phone: string;
   pixCode: string;
@@ -189,30 +379,25 @@ export async function sendZapiButtonPix(params: {
       errMsg
     );
 
-    try {
-      const fallbackText =
-        `${params.message ? `${params.message}\n\n` : ""}` +
-        `💠 *PIX Copia e Cola:*\n\n${pixCode}\n\n` +
-        `_Abra o app do seu banco, escolha "PIX Copia e Cola" e cole o código acima._`;
-      const textResp = await client.post("/send-text", {
-        phone: formattedPhone,
-        message: fallbackText,
-      });
+    const fallbackRes = await sendZapiPixCopyBubbles({
+      client,
+      formattedPhone,
+      pixCode,
+      headerMessage: params.message,
+    });
+    if (fallbackRes.sent) {
       return {
         sent: true,
         usedFallback: true,
-        id: textResp.data?.messageId || textResp.data?.id,
-        zaapId: textResp.data?.zaapId,
-        data: textResp.data,
-      };
-    } catch (fallbackErr: unknown) {
-      return {
-        sent: false,
-        error: axios.isAxiosError(fallbackErr)
-          ? fallbackErr.response?.data?.message || fallbackErr.message
-          : "Erro ao enviar PIX.",
+        id: fallbackRes.codeId || fallbackRes.headerId,
+        zaapId: fallbackRes.codeZaapId || fallbackRes.headerZaapId,
+        data: fallbackRes.data,
       };
     }
+    return {
+      sent: false,
+      error: fallbackRes.error || "Erro ao enviar PIX.",
+    };
   }
 }
 
@@ -841,6 +1026,21 @@ export const zapiToolActions = functions
         return { success: res.sent, ...res };
       }
 
+      if (action === "send_pix_clean_text") {
+        const formattedPhone = formatZapiPhone(String(data?.phone || ""));
+        const pixCode = String(data?.pixCode || "").trim();
+        if (!formattedPhone || !pixCode) {
+          return { success: false, sent: false, error: "Telefone ou código PIX ausente." };
+        }
+        const bubbleRes = await sendZapiPixCopyBubbles({
+          client,
+          formattedPhone,
+          pixCode,
+          headerMessage: data?.message ? String(data.message) : undefined,
+        });
+        return { success: bubbleRes.sent, ...bubbleRes };
+      }
+
       if (action === "send_button_list") {
         const buttons = Array.isArray(data?.buttons)
           ? (data.buttons as ZapiButtonItem[]).filter((b) => b?.id && b?.label)
@@ -1268,6 +1468,20 @@ export const zapiToolActions = functions
         }
       }
 
+      if (action === "configure_chat_presence_webhook") {
+        const webhookUrl =
+          String(data?.webhookUrl || "").trim() ||
+          "https://us-central1-avl-telecom.cloudfunctions.net/whatsappWebhook";
+        const resp = await client.put("/update-webhook-chat-presence", {
+          value: webhookUrl,
+        });
+        return {
+          success: true,
+          webhookUrl,
+          raw: resp.data,
+        };
+      }
+
       throw new functions.https.HttpsError("invalid-argument", `Ação Z-API desconhecida: ${action}`);
     } catch (err: unknown) {
       if (err instanceof functions.https.HttpsError) throw err;
@@ -1335,7 +1549,17 @@ export const zapiStatusWebhook = functions
         return;
       }
 
-      // 2. Status de entrega/leitura de mensagem (MessageStatusCallback)
+      // 2. Eventos de presença no chat (PresenceChatCallback: COMPOSING, RECORDING, PAUSED, AVAILABLE, UNAVAILABLE)
+      if (
+        eventType === "presencechatcallback" ||
+        ZAPI_PRESENCE_STATES.has(String(body.status || "").toUpperCase().trim())
+      ) {
+        const result = await handleZapiChatPresenceCallback(db, body);
+        res.status(200).json({ ok: true, ...result });
+        return;
+      }
+
+      // 3. Status de entrega/leitura de mensagem (MessageStatusCallback)
       const rawStatus = String(body.status || body.ack || "").toUpperCase();
       const rawPhoneStr = String(body.phone || body.chatId || "").trim();
       const rawChatLid = String(

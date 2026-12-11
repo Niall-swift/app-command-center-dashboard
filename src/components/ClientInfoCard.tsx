@@ -91,7 +91,8 @@ interface ClientInfoCardProps {
   clientId: string;
   clientPhone?: string;
   clientName?: string;
-  onSendMessage?: (message: string) => void;
+  isActive?: boolean;
+  onSendMessage?: (message: string) => void | Promise<unknown>;
   onOntResolved?: (onu: SmartOltOnu | null) => void;
   onIspfyClientResolved?: (
     chatId: string,
@@ -208,6 +209,7 @@ function ClientInfoCardInner({
   clientId,
   clientPhone,
   clientName,
+  isActive = true,
   onSendMessage,
   onOntResolved,
   onIspfyClientResolved,
@@ -736,15 +738,64 @@ function ClientInfoCardInner({
         }
       }
 
+      // Opção 1 no TEXTO: 1ª mensagem explicativa + 2ª mensagem SOMENTE com o código PIX puro (1 toque para copiar)
+      const headerText =
+        `✅ *PIX da Fatura AVL Telecom*\n` +
+        `💰 *Valor:* R$ ${valor} • 📅 *Vencimento:* ${vencimento}`;
+
+      if (destinationPhone) {
+        const cleanRes = await whapiService.sendPixCleanText({
+          to: destinationPhone,
+          pixCode,
+          message: headerText,
+        });
+        if (cleanRes.sent) {
+          const introHistory =
+            `${headerText}\n\n` +
+            `👇 *Para pagar via PIX:* toque e segure na mensagem seguinte para copiar o código e cole no *PIX Copia e Cola* do seu banco:`;
+          const baseTime = Date.now();
+          await addDoc(collection(db, 'chat', clientId, 'mensagens'), {
+            user: 'Admin',
+            content: introHistory,
+            timestamp: new Date(baseTime),
+            isAdmin: true,
+            skipWhatsappSync: true,
+            source: 'app',
+            zapiMessageId: cleanRes.headerId || null,
+            deliveryStatus: 'SENT',
+          }).catch(() => undefined);
+          await addDoc(collection(db, 'chat', clientId, 'mensagens'), {
+            user: 'Admin',
+            content: pixCode,
+            timestamp: new Date(baseTime + 50),
+            isAdmin: true,
+            skipWhatsappSync: true,
+            source: 'app',
+            zapiMessageId: cleanRes.codeId || null,
+            deliveryStatus: 'SENT',
+          }).catch(() => undefined);
+          await setDoc(
+            doc(db, 'chat', clientId),
+            {
+              lastMessage: `💠 Código PIX enviado (R$ ${valor})`,
+              lastMessageTime: new Date(baseTime + 50),
+            },
+            { merge: true }
+          ).catch(() => undefined);
+
+          toast.success('PIX enviado em mensagem separada fácil de copiar!', { id: 'pix-task' });
+          return;
+        }
+      }
+
       if (onSendMessage) {
-        const message =
-          `✅ *Código PIX Gerado*\n\n` +
-          `💰 *Valor:* R$ ${valor}\n` +
-          `📅 *Vencimento:* ${vencimento}\n\n` +
-          `👇 *Copia e Cola:*\n\n${pixCode}\n\n` +
-          `_Para pagar, abra o app do seu banco e escolha a opção "PIX Copia e Cola"._`;
-        onSendMessage(message);
-        toast.success('PIX enviado no WhatsApp e copiado com sucesso!', { id: 'pix-task' });
+        const introMessage =
+          `${headerText}\n\n` +
+          `👇 *Para pagar via PIX:* toque e segure na mensagem seguinte para copiar o código e cole no *PIX Copia e Cola* do seu banco:`;
+        await Promise.resolve(onSendMessage(introMessage));
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        await Promise.resolve(onSendMessage(pixCode));
+        toast.success('PIX enviado em mensagem separada fácil de copiar!', { id: 'pix-task' });
       }
     } catch (err) {
       console.error('Erro ao enviar PIX:', err);
@@ -1078,6 +1129,7 @@ function ClientInfoCardInner({
         savedOnuId={savedOnuId}
         pppoeLogins={ontPppoeLogins}
         fullNames={ontFullNames}
+        isActive={isActive}
         onSendMessage={onSendMessage}
         onOntResolved={handleOntResolvedLocal}
       />
@@ -1647,7 +1699,7 @@ function ClientInfoCardInner({
                         variant="ghost"
                         className="h-6 px-1 text-[9px] bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 font-bold gap-0.5"
                         onClick={() => handleSendPix(f, false)}
-                        title="Enviar PIX Copia e Cola em texto"
+                        title="Enviar resumo + código PIX isolado (fácil de copiar)"
                       >
                         <CreditCard className="w-3 h-3" />
                         TEXTO

@@ -482,3 +482,43 @@ export function getChatPresenceExplanation(isOnline: boolean): StatusHelpInfo {
       'Para saber se a internet do cliente está ligada, verifique os cards Contrato e Fibra / ONT à direita.',
   };
 }
+
+export interface ChatPresenceActivity {
+  kind: 'typing' | 'recording';
+  label: string;
+}
+
+export function getActiveChatPresenceActivity(
+  client:
+    | {
+        isGroup?: boolean;
+        presenceStatus?: string;
+        presenceExpiresAtMs?: number;
+        presenceParticipantName?: string | null;
+      }
+    | null
+    | undefined,
+  nowMs = Date.now()
+): ChatPresenceActivity | null {
+  if (!client || !client.presenceExpiresAtMs || client.presenceExpiresAtMs <= nowMs) {
+    return null;
+  }
+  const status = String(client.presenceStatus || '').toUpperCase();
+  const who =
+    client.isGroup && client.presenceParticipantName
+      ? client.presenceParticipantName.split(' ')[0]
+      : '';
+  if (status === 'COMPOSING') {
+    return {
+      kind: 'typing',
+      label: who ? `${who} está digitando...` : 'digitando...',
+    };
+  }
+  if (status === 'RECORDING') {
+    return {
+      kind: 'recording',
+      label: who ? `${who} gravando áudio...` : 'gravando áudio...',
+    };
+  }
+  return null;
+}

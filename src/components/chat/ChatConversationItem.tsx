@@ -1,5 +1,5 @@
 import React from 'react';
-import { format } from 'date-fns';
+import { format, isToday } from 'date-fns';
 import { Bot, Users } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
@@ -13,6 +13,7 @@ interface ChatConversationItemProps {
   compact?: boolean;
   showAvatar?: boolean;
   showTags?: boolean;
+  presenceLabel?: string | null;
 }
 
 function isAvatarImageUrl(avatar?: string): boolean {
@@ -26,6 +27,7 @@ const ChatConversationItemInner: React.FC<ChatConversationItemProps> = ({
   compact = false,
   showAvatar = true,
   showTags = true,
+  presenceLabel = null,
 }) => {
   return (
     <div
@@ -102,18 +104,29 @@ const ChatConversationItemInner: React.FC<ChatConversationItemProps> = ({
                   : 'text-muted-foreground'
               }`}
             >
-              {format(client.lastMessageTime, 'HH:mm')}
+              {client.lastMessageTime.getTime() <= 0
+                ? '—'
+                : isToday(client.lastMessageTime)
+                  ? format(client.lastMessageTime, 'HH:mm')
+                  : format(client.lastMessageTime, 'dd/MM/yy')}
             </span>
           </div>
-          <p
-            className={`text-xs truncate leading-relaxed ${
-              client.unreadCount > 0
-                ? 'text-foreground font-medium'
-                : 'text-muted-foreground'
-            }`}
-          >
-            {client.lastMessage}
-          </p>
+          {presenceLabel ? (
+            <p className="text-xs truncate leading-relaxed text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1.5">
+              <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+              <span className="truncate">{presenceLabel}</span>
+            </p>
+          ) : (
+            <p
+              className={`text-xs truncate leading-relaxed ${
+                client.unreadCount > 0
+                  ? 'text-foreground font-medium'
+                  : 'text-muted-foreground'
+              }`}
+            >
+              {client.lastMessage}
+            </p>
+          )}
           {showTags && (() => {
             const normalizedTags = normalizeChatTags(client.tags);
             if (normalizedTags.length === 0) return null;
@@ -182,5 +195,6 @@ export const ChatConversationItem = React.memo(
     prev.compact === next.compact &&
     prev.showAvatar === next.showAvatar &&
     prev.showTags === next.showTags &&
+    prev.presenceLabel === next.presenceLabel &&
     (prev.client.tags?.join(',') || '') === (next.client.tags?.join(',') || '')
 );

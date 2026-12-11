@@ -738,6 +738,318 @@ function scoreOnuMatch(
   return { score: bestScore, reason: bestReason };
 }
 
+export interface SmartOltAiMatchSummary {
+  unique_external_id: string;
+  sn: string;
+  name: string;
+  status: NormalizedOnuStatus;
+  raw_status: string;
+  last_status_change: string;
+  olt_name: string;
+  board: string;
+  pon_port: string;
+  onu_id: string;
+  zone_name: string;
+  odb_name: string;
+  onu_type_name: string;
+  vlan: string;
+  vlans: string[];
+  signal_quality: string;
+  signal_1310: string;
+  signal_1490: string;
+  rx_power_numeric: number | null;
+  olt_rx_power_numeric: number | null;
+  mode: string;
+  administrative_status: string;
+  match_score: number;
+  match_reason: ScoreMatchResult["reason"];
+}
+
+interface ResolvedClientOnuBundle {
+  top: (EnrichedSmartOltOnu & { onu_type?: string; vlan?: string; vlans?: string[] }) | null;
+  details: Record<string, unknown> | null;
+  vlanSummary: {
+    primaryVlan: string;
+    vlans: string[];
+    servicePorts: ExtractedServicePort[];
+  };
+  catalog: NormalizedSmartOltOnuType[];
+  detailsPayload: ReturnType<typeof buildOnuDetailsPayload>;
+  history7d: {
+    online_percent: number;
+    interruptions: number;
+    seconds: { online: number; los: number; power_fail: number; offline: number };
+  } | null;
+  speedProfiles: { download: string; upload: string } | null;
+  scored: Array<{
+    onu: EnrichedSmartOltOnu;
+    score: number;
+    reason: ScoreMatchResult["reason"];
+  }>;
+}
+
+const TTL_ONU_LIVE_TELEMETRY_MS = 8 * 1000; // 8s cache + in-flight dedup (ideal para polling de 10s)
+
+interface LiveStatusResponse {
+  status?: boolean;
+  onu_status?: string;
+  last_status_change?: string;
+}
+
+interface LiveSignalResponse {
+  status?: boolean;
+  onu_signal?: string;
+  onu_signal_1310?: string;
+  onu_signal_1490?: string;
+  onu_signal_value?: string;
+}
+
+function fetchOnuLiveStatus(externalId: string, forceFresh = false) {
+  return fetchSmartOltJson<LiveStatusResponse>(
+    `/onu/get_onu_status/${encodeURIComponent(externalId)}`,
+    {
+      cacheKey: `live_status_${externalId}`,
+      ttlMs: TTL_ONU_LIVE_TELEMETRY_MS,
+      forceFresh,
+      timeoutMs: 20000,
+    }
+  );
+}
+
+function fetchOnuLiveSignal(externalId: string, forceFresh = false) {
+  return fetchSmartOltJson<LiveSignalResponse>(
+    `/onu/get_onu_signal/${encodeURIComponent(externalId)}`,
+    {
+      cacheKey: `live_signal_${externalId}`,
+      ttlMs: TTL_ONU_LIVE_TELEMETRY_MS,
+      forceFresh,
+      timeoutMs: 20000,
+    }
+  );
+}
+
+function applyLiveTelemetryToOnu(
+  onu: EnrichedSmartOltOnu,
+  liveStatus?: LiveStatusResponse | null,
+  liveSignal?: LiveSignalResponse | null
+): void {
+  if (liveStatus?.status) {
+    if (liveStatus.onu_status) {
+      onu.raw_status = liveStatus.onu_status;
+      onu.status = normalizeOnuStatus(liveStatus.onu_status);
+    }
+    if (liveStatus.last_status_change) {
+      onu.last_status_change = liveStatus.last_status_change;
+    }
+  }
+  if (liveSignal?.status) {
+    onu.signal_quality = liveSignal.onu_signal || onu.signal_quality;
+    onu.signal_1310 = liveSignal.onu_signal_1310 || onu.signal_1310;
+    onu.signal_1490 = liveSignal.onu_signal_1490 || onu.signal_1490;
+    onu.rx_power_numeric = pickPrimaryRx(onu.signal_1310, onu.signal_1490);
+    onu.olt_rx_power_numeric = parseDbm(onu.signal_1310);
+  }
+}
+
+async function resolveClientOnuBundle(params: {
+  onuId?: string;
+  sn?: string;
+  logins?: string[];
+  fullNames?: string[];
+  legacyQueries?: string[];
+  live?: boolean;
+  includeHistory?: boolean;
+}): Promise<ResolvedClientOnuBundle> {
+  const onuId = String(params.onuId || "").trim();
+  const sn = String(params.sn || "").trim();
+  const logins = (params.logins || []).map((q) => q.trim()).filter((q) => q.length >= 3);
+  const fullNames = (params.fullNames || []).map((q) => q.trim()).filter((q) => q.length >= 3);
+  const legacyQueries = (params.legacyQueries || [])
+    .map((q) => q.trim())
+    .filter((q) => q.length >= 3);
+  const live = Boolean(params.live);
+  const includeHistory = Boolean(params.includeHistory);
+
+  if (
+    !onuId &&
+    !sn &&
+    logins.length === 0 &&
+    fullNames.length === 0 &&
+    legacyQueries.length === 0
+  ) {
+    return {
+      top: null,
+      details: null,
+      vlanSummary: { primaryVlan: "", vlans: [], servicePorts: [] },
+      catalog: [],
+      detailsPayload: null,
+      history7d: null,
+      speedProfiles: null,
+      scored: [],
+    };
+  }
+
+  const { onus } = await getEnrichedOnusIndex(false);
+  const scored: ResolvedClientOnuBundle["scored"] = [];
+
+  for (const onu of onus) {
+    const m = scoreOnuMatch(onu, { onuId, sn, logins, fullNames, legacyQueries });
+    if (m.score >= 70) {
+      scored.push({ onu, score: m.score, reason: m.reason });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  const top: ResolvedClientOnuBundle["top"] = scored[0]?.onu ? { ...scored[0].onu } : null;
+  let topDetails: Record<string, unknown> | null = null;
+  let onuTypesCatalog: NormalizedSmartOltOnuType[] = [];
+  let topHistory7d: ResolvedClientOnuBundle["history7d"] = null;
+  let topSpeedProfiles: ResolvedClientOnuBundle["speedProfiles"] = null;
+
+  if (top) {
+    const now = new Date();
+    const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+    const fmtDate = (d: Date) => d.toISOString().replace("T", " ").slice(0, 19);
+
+    const [detailsRes, catalogRes, liveStatusRes, liveSignalRes, historyRes, speedRes] =
+      await Promise.allSettled([
+        getOnuDetailsCached(top.unique_external_id, false),
+        getOnuTypesCatalogCached(false),
+        live ? fetchOnuLiveStatus(top.unique_external_id) : Promise.resolve(null),
+        live ? fetchOnuLiveSignal(top.unique_external_id) : Promise.resolve(null),
+        includeHistory
+          ? fetchSmartOltJson<{
+              status?: boolean;
+              summary?: {
+                online_percent?: number;
+                interruptions?: number;
+                seconds?: {
+                  online?: number;
+                  los?: number;
+                  power_fail?: number;
+                  offline?: number;
+                };
+              };
+            }>(`/onu/get_onu_status_history/${encodeURIComponent(top.unique_external_id)}`, {
+              params: { from: fmtDate(sevenDaysAgo), to: fmtDate(now) },
+              timeoutMs: 15000,
+            })
+          : Promise.resolve(null),
+        includeHistory
+          ? fetchSmartOltJson<{
+              status?: boolean;
+              upload_speed_profile_name?: string;
+              download_speed_profile_name?: string;
+            }>(`/onu/get_onu_speed_profiles/${encodeURIComponent(top.unique_external_id)}`, {
+              timeoutMs: 15000,
+            })
+          : Promise.resolve(null),
+      ]);
+
+    if (catalogRes.status === "fulfilled" && Array.isArray(catalogRes.value)) {
+      onuTypesCatalog = catalogRes.value;
+    }
+
+    if (detailsRes.status === "fulfilled" && detailsRes.value) {
+      topDetails = detailsRes.value;
+      const modelName = String(topDetails.onu_type_name || "").trim();
+      if (modelName) {
+        top.onu_type = modelName;
+      }
+    }
+
+    if (live) {
+      applyLiveTelemetryToOnu(
+        top,
+        liveStatusRes.status === "fulfilled" ? liveStatusRes.value : null,
+        liveSignalRes.status === "fulfilled" ? liveSignalRes.value : null
+      );
+    }
+    if (includeHistory && historyRes.status === "fulfilled" && historyRes.value?.summary) {
+      const sum = historyRes.value.summary;
+      topHistory7d = {
+        online_percent: Number(sum.online_percent ?? 0),
+        interruptions: Number(sum.interruptions ?? 0),
+        seconds: {
+          online: Number(sum.seconds?.online ?? 0),
+          los: Number(sum.seconds?.los ?? 0),
+          power_fail: Number(sum.seconds?.power_fail ?? 0),
+          offline: Number(sum.seconds?.offline ?? 0),
+        },
+      };
+    }
+    if (includeHistory && speedRes.status === "fulfilled" && speedRes.value?.status) {
+      topSpeedProfiles = {
+        download: speedRes.value.download_speed_profile_name || "",
+        upload: speedRes.value.upload_speed_profile_name || "",
+      };
+    }
+  }
+
+  const topVlanSummary = extractOnuVlanSummary(topDetails);
+  if (top && topVlanSummary.primaryVlan) {
+    top.vlan = topVlanSummary.primaryVlan;
+    top.vlans = topVlanSummary.vlans;
+  }
+
+  return {
+    top,
+    details: topDetails,
+    vlanSummary: topVlanSummary,
+    catalog: onuTypesCatalog,
+    detailsPayload: buildOnuDetailsPayload(topDetails, topVlanSummary, onuTypesCatalog),
+    history7d: topHistory7d,
+    speedProfiles: topSpeedProfiles,
+    scored,
+  };
+}
+
+/**
+ * Localiza e retorna telemetria da ONU do assinante no SmartOLT para uso direto pelo Josué IA.
+ */
+export async function findClientOnuSummaryForAi(params: {
+  onuId?: string;
+  sn?: string;
+  logins?: string[];
+  fullNames?: string[];
+  live?: boolean;
+}): Promise<SmartOltAiMatchSummary | null> {
+  const bundle = await resolveClientOnuBundle({
+    ...params,
+    live: params.live !== false,
+    includeHistory: false,
+  });
+  if (!bundle.top) return null;
+  const top = bundle.top;
+  const det = bundle.detailsPayload;
+  return {
+    unique_external_id: top.unique_external_id,
+    sn: top.sn,
+    name: top.name,
+    status: top.status,
+    raw_status: top.raw_status,
+    last_status_change: top.last_status_change,
+    olt_name: top.olt_name,
+    board: top.board,
+    pon_port: top.pon_port,
+    onu_id: top.onu_id,
+    zone_name: det?.zone_name || top.zone_id,
+    odb_name: det?.odb_name || top.odb_id || "",
+    onu_type_name: det?.onu_type_name || top.onu_type || "",
+    vlan: det?.vlan || top.vlan || "",
+    vlans: det?.vlans || top.vlans || [],
+    signal_quality: top.signal_quality,
+    signal_1310: top.signal_1310,
+    signal_1490: top.signal_1490,
+    rx_power_numeric: top.rx_power_numeric,
+    olt_rx_power_numeric: top.olt_rx_power_numeric,
+    mode: det?.mode || "",
+    administrative_status: det?.administrative_status || "",
+    match_score: bundle.scored[0]?.score ?? 0,
+    match_reason: bundle.scored[0]?.reason ?? "none",
+  };
+}
+
 // ============================================================================
 // Firebase Auth Verification Helper (Bearer token from Dashboard)
 // ============================================================================
@@ -804,6 +1116,7 @@ export const smartOltProxy = functions
         (req.method === "GET" &&
           (reqPath === "/find-client-onu" ||
             reqPath.startsWith("/onu-vlan/") ||
+            reqPath.startsWith("/onu-live/") ||
             reqPath.startsWith("/onu-diagnostics/") ||
             reqPath.startsWith("/onu-signal-graph/"))) ||
         (req.method === "POST" && reqPath.startsWith("/onu-action/reboot/"));
@@ -918,146 +1231,16 @@ export const smartOltProxy = functions
           return;
         }
 
-        const { onus } = await getEnrichedOnusIndex(false);
-        const scored: Array<{
-          onu: EnrichedSmartOltOnu;
-          score: number;
-          reason: ScoreMatchResult["reason"];
-        }> = [];
-
-        for (const onu of onus) {
-          const m = scoreOnuMatch(onu, { onuId, sn, logins, fullNames, legacyQueries });
-          if (m.score >= 70) {
-            scored.push({ onu, score: m.score, reason: m.reason });
-          }
-        }
-
-        scored.sort((a, b) => b.score - a.score);
-        const top = scored[0]?.onu ? { ...scored[0].onu } : null;
-        let topDetails: Record<string, unknown> | null = null;
-        let onuTypesCatalog: NormalizedSmartOltOnuType[] = [];
-        let topHistory7d: {
-          online_percent: number;
-          interruptions: number;
-          seconds: { online: number; los: number; power_fail: number; offline: number };
-        } | null = null;
-        let topSpeedProfiles: { download: string; upload: string } | null = null;
-
-        // Busca modelo/modo da ONT (com cache 15min) e catálogo SmartOLT (24h); se ?live=1, atualiza status/sinal direto na OLT
-        if (top) {
-          const now = new Date();
-          const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-          const fmtDate = (d: Date) => d.toISOString().replace("T", " ").slice(0, 19);
-
-          const [detailsRes, catalogRes, liveStatusRes, liveSignalRes, historyRes, speedRes] =
-            await Promise.allSettled([
-              getOnuDetailsCached(top.unique_external_id, false),
-              getOnuTypesCatalogCached(false),
-              live
-                ? fetchSmartOltJson<{
-                    status?: boolean;
-                    onu_status?: string;
-                    last_status_change?: string;
-                  }>(`/onu/get_onu_status/${encodeURIComponent(top.unique_external_id)}`, {
-                    timeoutMs: 20000,
-                  })
-                : Promise.resolve(null),
-              live
-                ? fetchSmartOltJson<{
-                    status?: boolean;
-                    onu_signal?: string;
-                    onu_signal_1310?: string;
-                    onu_signal_1490?: string;
-                    onu_signal_value?: string;
-                  }>(`/onu/get_onu_signal/${encodeURIComponent(top.unique_external_id)}`, {
-                    timeoutMs: 20000,
-                  })
-                : Promise.resolve(null),
-              includeHistory
-                ? fetchSmartOltJson<{
-                    status?: boolean;
-                    summary?: {
-                      online_percent?: number;
-                      interruptions?: number;
-                      seconds?: {
-                        online?: number;
-                        los?: number;
-                        power_fail?: number;
-                        offline?: number;
-                      };
-                    };
-                  }>(`/onu/get_onu_status_history/${encodeURIComponent(top.unique_external_id)}`, {
-                    params: { from: fmtDate(sevenDaysAgo), to: fmtDate(now) },
-                    timeoutMs: 15000,
-                  })
-                : Promise.resolve(null),
-              includeHistory
-                ? fetchSmartOltJson<{
-                    status?: boolean;
-                    upload_speed_profile_name?: string;
-                    download_speed_profile_name?: string;
-                  }>(`/onu/get_onu_speed_profiles/${encodeURIComponent(top.unique_external_id)}`, {
-                    timeoutMs: 15000,
-                  })
-                : Promise.resolve(null),
-            ]);
-
-          if (catalogRes.status === "fulfilled" && Array.isArray(catalogRes.value)) {
-            onuTypesCatalog = catalogRes.value;
-          }
-
-          if (detailsRes.status === "fulfilled" && detailsRes.value) {
-            topDetails = detailsRes.value;
-            const modelName = String(topDetails.onu_type_name || "").trim();
-            if (modelName) {
-              (top as EnrichedSmartOltOnu & { onu_type?: string }).onu_type = modelName;
-            }
-          }
-
-          if (live && liveStatusRes.status === "fulfilled" && liveStatusRes.value?.status) {
-            if (liveStatusRes.value.onu_status) {
-              top.raw_status = liveStatusRes.value.onu_status;
-              top.status = normalizeOnuStatus(liveStatusRes.value.onu_status);
-            }
-            if (liveStatusRes.value.last_status_change) {
-              top.last_status_change = liveStatusRes.value.last_status_change;
-            }
-          }
-          if (live && liveSignalRes.status === "fulfilled" && liveSignalRes.value?.status) {
-            top.signal_quality = liveSignalRes.value.onu_signal || top.signal_quality;
-            top.signal_1310 = liveSignalRes.value.onu_signal_1310 || top.signal_1310;
-            top.signal_1490 = liveSignalRes.value.onu_signal_1490 || top.signal_1490;
-            top.rx_power_numeric = pickPrimaryRx(top.signal_1310, top.signal_1490);
-            top.olt_rx_power_numeric = parseDbm(top.signal_1310);
-          }
-          if (includeHistory && historyRes.status === "fulfilled" && historyRes.value?.summary) {
-            const sum = historyRes.value.summary;
-            topHistory7d = {
-              online_percent: Number(sum.online_percent ?? 0),
-              interruptions: Number(sum.interruptions ?? 0),
-              seconds: {
-                online: Number(sum.seconds?.online ?? 0),
-                los: Number(sum.seconds?.los ?? 0),
-                power_fail: Number(sum.seconds?.power_fail ?? 0),
-                offline: Number(sum.seconds?.offline ?? 0),
-              },
-            };
-          }
-          if (includeHistory && speedRes.status === "fulfilled" && speedRes.value?.status) {
-            topSpeedProfiles = {
-              download: speedRes.value.download_speed_profile_name || "",
-              upload: speedRes.value.upload_speed_profile_name || "",
-            };
-          }
-        }
-
-        const topVlanSummary = extractOnuVlanSummary(topDetails);
-        if (top && topVlanSummary.primaryVlan) {
-          (top as EnrichedSmartOltOnu & { vlan?: string; vlans?: string[] }).vlan =
-            topVlanSummary.primaryVlan;
-          (top as EnrichedSmartOltOnu & { vlan?: string; vlans?: string[] }).vlans =
-            topVlanSummary.vlans;
-        }
+        const bundle = await resolveClientOnuBundle({
+          onuId,
+          sn,
+          logins,
+          fullNames,
+          legacyQueries,
+          live,
+          includeHistory,
+        });
+        const top = bundle.top;
 
         const actorClientId = clientSession?.clientId || decodedUser?.uid || "";
         const clientOnuGrant =
@@ -1068,12 +1251,14 @@ export const smartOltProxy = functions
         res.status(200).json({
           status: true,
           onu: top,
-          details: buildOnuDetailsPayload(topDetails, topVlanSummary, onuTypesCatalog),
-          ...(includeHistory ? { history_7d: topHistory7d, speed_profiles: topSpeedProfiles } : {}),
+          details: bundle.detailsPayload,
+          ...(includeHistory
+            ? { history_7d: bundle.history7d, speed_profiles: bundle.speedProfiles }
+            : {}),
           ...(clientOnuGrant ? { client_onu_grant: clientOnuGrant } : {}),
-          match_score: scored[0]?.score ?? 0,
-          match_reason: scored[0]?.reason ?? "none",
-          candidates: decodedUser ? scored.slice(0, 6).map((s) => s.onu) : [],
+          match_score: bundle.scored[0]?.score ?? 0,
+          match_reason: bundle.scored[0]?.reason ?? "none",
+          candidates: decodedUser ? bundle.scored.slice(0, 6).map((s) => s.onu) : [],
           live_checked: Boolean(top && live),
         });
         return;
@@ -1139,6 +1324,83 @@ export const smartOltProxy = functions
       }
 
       // ------------------------------------------------------------------
+      // GET /onu-live/:externalId -> Telemetria ao vivo leve (status + sinal, 8s dedup para polling 10s)
+      // ------------------------------------------------------------------
+      if (req.method === "GET" && reqPath.startsWith("/onu-live/")) {
+        const externalId = decodeURIComponent(reqPath.slice("/onu-live/".length));
+        if (!canAccessOnu(externalId)) {
+          res.status(403).json({ status: false, error: "Acesso negado a esta ONU." });
+          return;
+        }
+        const forceFresh = req.query.fresh === "1";
+
+        const [indexRes, liveStatusRes, liveSignalRes, detailsRes] = await Promise.allSettled([
+          getEnrichedOnusIndex(false),
+          fetchOnuLiveStatus(externalId, forceFresh),
+          fetchOnuLiveSignal(externalId, forceFresh),
+          getOnuDetailsCached(externalId, false),
+        ]);
+
+        const baseOnu =
+          indexRes.status === "fulfilled"
+            ? indexRes.value.onus.find((o) => o.unique_external_id === externalId) || null
+            : null;
+
+        const onu: EnrichedSmartOltOnu & { vlan?: string; vlans?: string[] } = baseOnu
+          ? { ...baseOnu }
+          : {
+              id: externalId,
+              unique_external_id: externalId,
+              sn: externalId,
+              name: externalId,
+              address: "",
+              contact: "",
+              olt_id: "",
+              olt_name: "OLT",
+              board: "",
+              pon_port: "",
+              onu_id: "",
+              onuid: externalId,
+              zone_id: "",
+              odb_id: null,
+              status: "unknown",
+              raw_status: "Unknown",
+              last_status_change: "",
+              signal_quality: "",
+              signal_1310: "-",
+              signal_1490: "-",
+              rx_power_numeric: null,
+              olt_rx_power_numeric: null,
+            };
+
+        applyLiveTelemetryToOnu(
+          onu,
+          liveStatusRes.status === "fulfilled" ? liveStatusRes.value : null,
+          liveSignalRes.status === "fulfilled" ? liveSignalRes.value : null
+        );
+
+        const detailsObj = detailsRes.status === "fulfilled" ? detailsRes.value : null;
+        if (detailsObj) {
+          const vlanSummary = extractOnuVlanSummary(detailsObj);
+          if (vlanSummary.primaryVlan) {
+            onu.vlan = vlanSummary.primaryVlan;
+            onu.vlans = vlanSummary.vlans;
+          }
+          const modelName = String(detailsObj.onu_type_name || "").trim();
+          if (modelName) {
+            (onu as EnrichedSmartOltOnu & { onu_type?: string }).onu_type = modelName;
+          }
+        }
+
+        res.status(200).json({
+          status: true,
+          onu,
+          updated_at: Date.now(),
+        });
+        return;
+      }
+
+      // ------------------------------------------------------------------
       // GET /onu-diagnostics/:externalId -> Diagnóstico profundo da ONT
       // ------------------------------------------------------------------
       if (req.method === "GET" && reqPath.startsWith("/onu-diagnostics/")) {
@@ -1157,24 +1419,8 @@ export const smartOltProxy = functions
         const [indexRes, liveStatusRes, liveSignalRes, historyRes, speedRes, detailsRes, catalogRes] =
           await Promise.allSettled([
             getEnrichedOnusIndex(false),
-            live
-              ? fetchSmartOltJson<{
-                  status?: boolean;
-                  onu_status?: string;
-                  last_status_change?: string;
-                }>(`/onu/get_onu_status/${encodeURIComponent(externalId)}`, {
-                  timeoutMs: 20000,
-                })
-              : Promise.resolve(null),
-            fetchSmartOltJson<{
-              status?: boolean;
-              onu_signal?: string;
-              onu_signal_1310?: string;
-              onu_signal_1490?: string;
-              onu_signal_value?: string;
-            }>(`/onu/get_onu_signal/${encodeURIComponent(externalId)}`, {
-              timeoutMs: 20000,
-            }),
+            live ? fetchOnuLiveStatus(externalId, true) : Promise.resolve(null),
+            fetchOnuLiveSignal(externalId, live),
             fetchSmartOltJson<{
               status?: boolean;
               summary?: {
@@ -1235,23 +1481,11 @@ export const smartOltProxy = functions
               olt_rx_power_numeric: null,
             };
 
-        if (liveStatusRes.status === "fulfilled" && liveStatusRes.value?.status) {
-          if (liveStatusRes.value.onu_status) {
-            onu.raw_status = liveStatusRes.value.onu_status;
-            onu.status = normalizeOnuStatus(liveStatusRes.value.onu_status);
-          }
-          if (liveStatusRes.value.last_status_change) {
-            onu.last_status_change = liveStatusRes.value.last_status_change;
-          }
-        }
-
-        if (liveSignalRes.status === "fulfilled" && liveSignalRes.value?.status) {
-          onu.signal_quality = liveSignalRes.value.onu_signal || onu.signal_quality;
-          onu.signal_1310 = liveSignalRes.value.onu_signal_1310 || onu.signal_1310;
-          onu.signal_1490 = liveSignalRes.value.onu_signal_1490 || onu.signal_1490;
-          onu.rx_power_numeric = pickPrimaryRx(onu.signal_1310, onu.signal_1490);
-          onu.olt_rx_power_numeric = parseDbm(onu.signal_1310);
-        }
+        applyLiveTelemetryToOnu(
+          onu,
+          liveStatusRes.status === "fulfilled" ? liveStatusRes.value : null,
+          liveSignalRes.status === "fulfilled" ? liveSignalRes.value : null
+        );
 
         const detailsObj =
           detailsRes.status === "fulfilled" ? detailsRes.value : null;

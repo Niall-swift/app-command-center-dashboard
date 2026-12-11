@@ -317,7 +317,7 @@ export class IspfyBackendService {
   async consultarBoletosAssinante(
     docOrDigits: string,
     options?: {
-      status?: "aberto" | "vencido" | "pago" | string;
+      status?: "pagar" | "vincendo" | "vencido" | "todos" | "aberto" | "pago" | string;
       tipo?: "fatura" | "carne" | string;
     }
   ): Promise<IspfyBoletoDetalhe[]> {
@@ -330,7 +330,9 @@ export class IspfyBackendService {
       tipo: options?.tipo || "fatura",
     };
     if (options?.status) {
-      baseParams.status = options.status;
+      const rawSt = String(options.status).trim().toLowerCase();
+      baseParams.status =
+        rawSt === "aberto" ? "pagar" : rawSt === "pago" ? "todos" : rawSt;
     }
 
     const fetchMode = async (docValue: string) => {

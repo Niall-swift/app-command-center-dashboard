@@ -6,6 +6,10 @@ export interface StagedMediaFile {
   file: File;
   type: 'image' | 'video' | 'audio' | 'document';
   previewUrl: string;
+  remoteUrl?: string;
+  remoteFileName?: string;
+  remoteMimeType?: string;
+  remoteSize?: number;
 }
 
 interface ChatMediaStagingBarProps {
@@ -76,11 +80,15 @@ export function ChatMediaStagingBar({
             {typeLabel}
           </span>
           <span className="text-[11px] text-muted-foreground font-mono">
-            {formatFileSize(file.size)}
+            {(staged.remoteSize ?? file.size) > 0
+              ? formatFileSize(staged.remoteSize ?? file.size)
+              : staged.remoteUrl
+                ? 'Pronto para envio'
+                : '0 B'}
           </span>
         </div>
         <p className="text-xs font-semibold text-foreground truncate mt-1">
-          {file.name}
+          {staged.remoteFileName || file.name}
         </p>
 
         {type === 'audio' && !uploading && (

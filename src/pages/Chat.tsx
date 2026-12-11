@@ -38,6 +38,7 @@ import {
   SlidersHorizontal,
   Maximize2,
   Minimize2,
+  Mic,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import PredefinedMessages from '@/components/PredefinedMessages';
@@ -75,6 +76,7 @@ import {
 import { getOntStatusMeta } from '@/utils/smartOltUi';
 import { StatusHelpTooltip } from '@/components/ui/status-help-tooltip';
 import {
+  getActiveChatPresenceActivity,
   getChatPresenceExplanation,
   getOntStatusExplanation,
 } from '@/utils/connectionStatusMeta';
@@ -102,6 +104,12 @@ import { isSameDay } from 'date-fns';
 import { aiService } from '@/services/ai/aiService';
 import { whapiService } from '@/services/whapi/whapiService';
 import { ispfyService } from '@/services/ispfy/ispfyService';
+import {
+  SMARTOLT_AUTO_REFRESH_MS,
+  mergeSmartOltLiveOnu,
+  smartOltService,
+} from '@/services/smartolt/smartOltService';
+import { useSmartOltLivePolling } from '@/hooks/useSmartOltLivePolling';
 import { useActiveChatClient } from '@/contexts/ActiveChatClientContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { obterNomeClienteISPFY } from '@/utils/ispfyFormatters';
@@ -153,6 +161,120 @@ function isGenericChatName(name?: string): boolean {
     lower === 'sem nome' ||
     lower === 'cliente'
   );
+}
+
+const ARCHIVE_DIRECTORY_CACHE_TTL_MS = 5 * 60 * 1000;
+
+function parseFirestoreTimestampDate(value: unknown): Date | null {
+  if (!value) return null;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value;
+  }
+  const maybeTs = value as { toDate?: () => Date; seconds?: number };
+  if (typeof maybeTs.toDate === 'function') {
+    const d = maybeTs.toDate();
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  if (typeof maybeTs.seconds === 'number' && Number.isFinite(maybeTs.seconds)) {
+    const d = new Date(maybeTs.seconds * 1000);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  if (typeof value === 'string' || typeof value === 'number') {
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  return null;
+}
+
+function isVisibleChatDocument(id: string, data: Record<string, unknown>): boolean {
+  const isGroupDoc = Boolean(data.isGroup) || id.endsWith('-group') || id.includes('@g.us');
+  return isGroupDoc || id.length <= 15;
+}
+
+function normalizeSearchText(value: unknown): string {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function mapChatDocumentToClient(
+  id: string,
+  data: Record<string, unknown>,
+  ispfyFallbackName?: string
+): Client {
+  const isGroupDoc = Boolean(data.isGroup) || id.endsWith('-group') || id.includes('@g.us');
+  const ispfyName = String(data.ispfy_name || ispfyFallbackName || '').trim();
+  const rawName = String(data.name || '').trim();
+  const whatsappName = data.whatsappName ? String(data.whatsappName).trim() : '';
+
+  let resolvedName = rawName;
+  if (!resolvedName || isGenericChatName(resolvedName)) {
+    resolvedName =
+      (ispfyName && !isGenericChatName(ispfyName) ? ispfyName : '') ||
+      (whatsappName && !isGenericChatName(whatsappName) ? whatsappName : '') ||
+      rawName ||
+      (isGroupDoc ? 'Grupo WhatsApp' : 'Cliente sem nome');
+  }
+
+  const lastMessageTime =
+    parseFirestoreTimestampDate(data.lastMessageTime) ||
+    parseFirestoreTimestampDate(data.updatedAt) ||
+    parseFirestoreTimestampDate(data.createdAt) ||
+    new Date(0);
+
+  return {
+    id,
+    name: resolvedName,
+    avatar: String(data.avatar || resolvedName.charAt(0) || (isGroupDoc ? 'G' : 'C')),
+    lastMessage: String(data.lastMessage || 'Nenhuma mensagem'),
+    lastMessageTime,
+    unreadCount: Number(data.unreadCount || 0),
+    isOnline: Boolean(data.isOnline) && !isGroupDoc,
+    phone: data.phone ? String(data.phone) : id,
+    source: data.source === 'app' ? 'app' : 'whatsapp',
+    tags: normalizeChatTags(Array.isArray(data.tags) ? (data.tags as string[]) : undefined),
+    aiEnabled: Boolean(data.aiEnabled) && !isGroupDoc,
+    protocol: data.protocol ? String(data.protocol) : undefined,
+    customNameLocked: Boolean(data.customNameLocked),
+    whatsappName: whatsappName || undefined,
+    ispfyName: ispfyName || undefined,
+    isGroup: isGroupDoc,
+    ispfyClientId:
+      data.ispfy_id || data.ispfyClientId ? String(data.ispfy_id || data.ispfyClientId) : null,
+    latestFormSubmission: (data.latestFormSubmission as Client['latestFormSubmission']) || null,
+    presenceStatus: data.presenceStatus ? String(data.presenceStatus) : undefined,
+    presenceUpdatedAtMs:
+      typeof data.presenceUpdatedAtMs === 'number' ? data.presenceUpdatedAtMs : undefined,
+    presenceExpiresAtMs:
+      typeof data.presenceExpiresAtMs === 'number' ? data.presenceExpiresAtMs : undefined,
+    presenceParticipantName:
+      typeof data.presenceParticipantName === 'string' ? data.presenceParticipantName : null,
+  };
+}
+
+function matchesClientSearchQuery(client: Client, qNorm: string, qDigits: string): boolean {
+  if (!qNorm) return true;
+  const textCandidates = [
+    client.name,
+    client.whatsappName,
+    client.ispfyName,
+    client.id,
+    client.phone,
+    client.protocol,
+    client.email,
+    client.cpf,
+  ];
+  if (textCandidates.some((field) => field && normalizeSearchText(field).includes(qNorm))) {
+    return true;
+  }
+  if (qDigits.length >= 3) {
+    const idDigits = client.id.replace(/\D/g, '');
+    const phoneDigits = String(client.phone || '').replace(/\D/g, '');
+    return idDigits.includes(qDigits) || phoneDigits.includes(qDigits);
+  }
+  return false;
 }
 
 function registerMentionAlias(
@@ -231,9 +353,17 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
     }
   }, [selectedClient?.id]);
   const [loading, setLoading] = useState(true);
+  const [archiveDirectory, setArchiveDirectory] = useState<Client[]>([]);
+  const archiveDirectoryRef = useRef<Client[]>([]);
+  archiveDirectoryRef.current = archiveDirectory;
+  const [searchingArchive, setSearchingArchive] = useState(false);
+  const archiveLoadedAtRef = useRef(0);
+  const archiveFetchPromiseRef = useRef<Promise<Client[]> | null>(null);
   const [clientMessages, setClientMessages] = useState<Record<string, Message[]>>({});
   const [messageLimit, setMessageLimit] = useState(30);
   const [searchTerm, setSearchTerm] = useState('');
+  const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
+  const [presenceNowMs, setPresenceNowMs] = useState(() => Date.now());
   const [showNotificationSettings, setShowNotificationSettings] = useState(false);
   const [showDebugPanel, setShowDebugPanel] = useState(false);
   const [showImageModal, setShowImageModal] = useState(false);
@@ -354,6 +484,80 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
     };
   }, [selectedClient, showClientInfo, getCachedIspfyClient, reportActiveChatIspfyClient]);
 
+  const fallbackClientId = selectedClient?.id;
+  const fallbackClientName = selectedClient?.name;
+  const fallbackIsGroup = Boolean(selectedClient?.isGroup);
+
+  // Fallback de resolução SmartOLT quando a ficha lateral (ClientInfoCard) está oculta
+  useEffect(() => {
+    if (!isRouteActive || !fallbackClientId || fallbackIsGroup || showClientInfo) return;
+
+    let cancelled = false;
+    const chatId = fallbackClientId;
+
+    const resolveOntFallback = async () => {
+      try {
+        const snap = await getDoc(doc(db, 'chat', chatId)).catch(() => null);
+        const snapData = snap?.exists() ? snap.data() : null;
+        const savedOnuId = snapData?.smartolt_onu_id ? String(snapData.smartolt_onu_id) : undefined;
+        const savedSn = snapData?.smartolt_sn ? String(snapData.smartolt_sn) : undefined;
+
+        const fullNames = Array.from(
+          new Set(
+            [
+              activeIspfyClient ? obterNomeClienteISPFY(activeIspfyClient) : '',
+              fallbackClientName || '',
+            ]
+              .map((n) => String(n || '').trim())
+              .filter((n) => n.length >= 3 && n.includes(' '))
+          )
+        );
+
+        if (!savedOnuId && !savedSn && fullNames.length === 0) return;
+
+        const res = await smartOltService.findClientOnu({
+          onuId: savedOnuId,
+          sn: savedSn,
+          fullNames,
+          live: true,
+        });
+        if (!cancelled && res.onu) {
+          setSelectedOnt(res.onu);
+        }
+      } catch {
+        // non-fatal
+      }
+    };
+
+    void resolveOntFallback();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isRouteActive,
+    fallbackClientId,
+    fallbackClientName,
+    fallbackIsGroup,
+    showClientInfo,
+    activeIspfyClient,
+  ]);
+
+  // Polling de 10s no cabeçalho do Chat quando a ficha lateral está recolhida
+  const fallbackPollingOnuId =
+    isRouteActive && selectedClient && !selectedClient.isGroup && !showClientInfo
+      ? selectedOnt?.unique_external_id || selectedOnt?.id || null
+      : null;
+
+  useSmartOltLivePolling({
+    onuExternalId: fallbackPollingOnuId,
+    enabled: Boolean(fallbackPollingOnuId),
+    intervalMs: SMARTOLT_AUTO_REFRESH_MS,
+    immediate: false,
+    onLiveOnu: (liveOnu) => {
+      setSelectedOnt((prev) => (prev ? mergeSmartOltLiveOnu(prev, liveOnu) : liveOnu));
+    },
+  });
+
   const handleOpenSelectedClientOS = useCallback(async () => {
     if (!selectedClient) return;
     if (activeIspfyClient?.id) {
@@ -417,8 +621,6 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
   const composerRef = useRef<ChatComposerHandle>(null);
   const hasAutoSelectedRef = useRef(false);
   const fetchedAvatarsRef = useRef<Set<string>>(new Set());
-  const previousClientsRef = useRef<Client[]>([]);
-  const processedMessageIdsRef = useRef<Set<string>>(new Set());
   const lastMarkedReadRef = useRef<Record<string, string>>({});
   const manualUnreadRef = useRef<Set<string>>(new Set());
   const lastScrolledClientRef = useRef<string | null>(null);
@@ -443,14 +645,52 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
     testNotification,
   } = useNotifications();
 
+  // Sincroniza "Bot Global nos Chats" em tempo real com settings/ispfy_automations (fonte única no servidor)
   useEffect(() => {
-    localStorage.setItem('globalAiEnabled', globalAiEnabled.toString());
-  }, [globalAiEnabled]);
+    const automationsRef = doc(db, 'settings', 'ispfy_automations');
+    const unsub = onSnapshot(automationsRef, (snap) => {
+      const data = snap.exists() ? snap.data() : {};
+      const next = Boolean(data?.josueAutoReply);
+      setGlobalAiEnabled(next);
+      localStorage.setItem('globalAiEnabled', next.toString());
+    });
+    return () => unsub();
+  }, []);
 
-  // Limpa URL de preview ao desmontar ou trocar arquivo
+  const handleToggleGlobalAi = useCallback(
+    async (nextValue: boolean) => {
+      setGlobalAiEnabled(nextValue);
+      localStorage.setItem('globalAiEnabled', nextValue.toString());
+      try {
+        await setDoc(
+          doc(db, 'settings', 'ispfy_automations'),
+          {
+            josueAutoReply: nextValue,
+            ...(nextValue ? { botEnabled: true } : {}),
+            updatedAt: new Date(),
+          },
+          { merge: true }
+        );
+        toast({
+          title: nextValue ? 'Bot Global ativado' : 'Bot Global desativado',
+          description: nextValue
+            ? 'O Josué IA responderá automaticamente pelo servidor (sem mensagens duplicadas).'
+            : 'Respostas automáticas globais pausadas.',
+        });
+      } catch {
+        toast({
+          title: 'Erro ao salvar configuração do Bot Global',
+          variant: 'destructive',
+        });
+      }
+    },
+    [toast]
+  );
+
+  // Limpa URL de preview blob ao desmontar ou trocar arquivo
   useEffect(() => {
     return () => {
-      if (stagedMedia?.previewUrl) {
+      if (stagedMedia?.previewUrl && !stagedMedia.remoteUrl) {
         URL.revokeObjectURL(stagedMedia.previewUrl);
       }
     };
@@ -466,42 +706,8 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
       q,
       (snapshot) => {
         const clientsData: Client[] = snapshot.docs
-          .filter((docSnap) => {
-            const id = docSnap.id;
-            const data = docSnap.data();
-            const isGroupDoc =
-              Boolean(data.isGroup) || id.endsWith('-group') || id.includes('@g.us');
-            return isGroupDoc || id.length <= 15;
-          })
-          .map((docSnap) => {
-            const data = docSnap.data();
-            const isGroupDoc =
-              Boolean(data.isGroup) ||
-              docSnap.id.endsWith('-group') ||
-              docSnap.id.includes('@g.us');
-            return {
-              id: docSnap.id,
-              name: String(data.name || (isGroupDoc ? 'Grupo WhatsApp' : 'Cliente sem nome')),
-              avatar: String(data.avatar || data.name?.charAt(0) || (isGroupDoc ? 'G' : 'C')),
-              lastMessage: String(data.lastMessage || 'Nenhuma mensagem'),
-              lastMessageTime: data.lastMessageTime?.toDate?.() || new Date(),
-              unreadCount: Number(data.unreadCount || 0),
-              isOnline: Boolean(data.isOnline) && !isGroupDoc,
-              phone: data.phone ? String(data.phone) : docSnap.id,
-              source: data.source || 'whatsapp',
-              tags: normalizeChatTags(data.tags),
-              aiEnabled: Boolean(data.aiEnabled) && !isGroupDoc,
-              protocol: data.protocol || undefined,
-              customNameLocked: Boolean(data.customNameLocked),
-              whatsappName: data.whatsappName ? String(data.whatsappName) : undefined,
-              isGroup: isGroupDoc,
-              ispfyClientId:
-                data.ispfy_id || data.ispfyClientId
-                  ? String(data.ispfy_id || data.ispfyClientId)
-                  : null,
-              latestFormSubmission: data.latestFormSubmission || null,
-            };
-          })
+          .filter((docSnap) => isVisibleChatDocument(docSnap.id, docSnap.data()))
+          .map((docSnap) => mapChatDocumentToClient(docSnap.id, docSnap.data()))
           .sort((a, b) => b.lastMessageTime.getTime() - a.lastMessageTime.getTime());
 
         setClients(clientsData);
@@ -534,6 +740,93 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
     return unsubscribe;
   }, [clientLimit]);
 
+  // Debounce da busca e carregamento sob demanda de todo o histórico do Firestore para conversas antigas
+  useEffect(() => {
+    const trimmed = searchTerm.trim();
+    if (!trimmed) {
+      setDebouncedSearchTerm('');
+      return;
+    }
+    const timerId = window.setTimeout(() => {
+      setDebouncedSearchTerm(trimmed);
+    }, 180);
+    return () => window.clearTimeout(timerId);
+  }, [searchTerm]);
+
+  const ensureArchiveDirectoryLoaded = useCallback(async (force = false): Promise<Client[]> => {
+    const now = Date.now();
+    if (
+      !force &&
+      archiveLoadedAtRef.current > 0 &&
+      now - archiveLoadedAtRef.current < ARCHIVE_DIRECTORY_CACHE_TTL_MS &&
+      archiveDirectoryRef.current.length > 0
+    ) {
+      return archiveDirectoryRef.current;
+    }
+
+    if (archiveFetchPromiseRef.current) {
+      return archiveFetchPromiseRef.current;
+    }
+
+    setSearchingArchive(true);
+    const task = (async () => {
+      try {
+        const [chatsSnap, ispfyCacheSnap] = await Promise.all([
+          getDocs(collection(db, 'chat')),
+          getDocs(collection(db, 'ispfy_clients_cache')).catch(() => null),
+        ]);
+
+        const nameByIspfyId = new Map<string, string>();
+        const nameByPhoneTail8 = new Map<string, string>();
+
+        if (ispfyCacheSnap) {
+          ispfyCacheSnap.docs.forEach((d) => {
+            const cData = d.data();
+            const nome = String(cData.nome || '').trim();
+            if (!nome) return;
+            const cid = String(cData.id || d.id || '').trim();
+            if (cid) nameByIspfyId.set(cid, nome);
+            const digits = String(cData.phoneDigits || cData.telefone || '').replace(/\D/g, '');
+            if (digits.length >= 8) {
+              nameByPhoneTail8.set(digits.slice(-8), nome);
+            }
+          });
+        }
+
+        const mapped = chatsSnap.docs
+          .filter((docSnap) => isVisibleChatDocument(docSnap.id, docSnap.data()))
+          .map((docSnap) => {
+            const data = docSnap.data();
+            const cid = String(data.ispfy_id || data.ispfyClientId || data.ixc_id || '').trim();
+            const rawDigits = String(data.phone || docSnap.id).replace(/\D/g, '');
+            const ispfyFallback =
+              (cid ? nameByIspfyId.get(cid) : undefined) ||
+              (rawDigits.length >= 8 ? nameByPhoneTail8.get(rawDigits.slice(-8)) : undefined);
+            return mapChatDocumentToClient(docSnap.id, data, ispfyFallback);
+          })
+          .sort((a, b) => b.lastMessageTime.getTime() - a.lastMessageTime.getTime());
+
+        archiveLoadedAtRef.current = Date.now();
+        setArchiveDirectory(mapped);
+        return mapped;
+      } catch (err) {
+        console.error('Erro ao buscar histórico completo de conversas:', err);
+        return archiveDirectoryRef.current;
+      } finally {
+        archiveFetchPromiseRef.current = null;
+        setSearchingArchive(false);
+      }
+    })();
+
+    archiveFetchPromiseRef.current = task;
+    return task;
+  }, []);
+
+  useEffect(() => {
+    if (debouncedSearchTerm.length < 2) return;
+    void ensureArchiveDirectoryLoaded();
+  }, [debouncedSearchTerm, ensureArchiveDirectoryLoaded]);
+
   // Sincroniza metadados do selectedClient (aiEnabled, unreadCount, avatar, protocol, tags, nome)
   useEffect(() => {
     if (!selectedClient || clients.length === 0) return;
@@ -548,11 +841,81 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
         updated.customNameLocked !== selectedClient.customNameLocked ||
         updated.whatsappName !== selectedClient.whatsappName ||
         updated.ispfyClientId !== selectedClient.ispfyClientId ||
-        updated.latestFormSubmission !== selectedClient.latestFormSubmission)
+        updated.latestFormSubmission !== selectedClient.latestFormSubmission ||
+        updated.isOnline !== selectedClient.isOnline ||
+        updated.presenceStatus !== selectedClient.presenceStatus ||
+        updated.presenceUpdatedAtMs !== selectedClient.presenceUpdatedAtMs ||
+        updated.presenceExpiresAtMs !== selectedClient.presenceExpiresAtMs ||
+        updated.presenceParticipantName !== selectedClient.presenceParticipantName)
     ) {
       setSelectedClient(updated);
     }
   }, [clients, selectedClient]);
+
+  // Escuta presença em tempo real do chat aberto mesmo se vier de conversa antiga fora dos Top N
+  useEffect(() => {
+    const activeId = selectedClient?.id;
+    if (!activeId) return;
+    const unsub = onSnapshot(doc(db, 'chat', activeId), (snap) => {
+      if (!snap.exists()) return;
+      const d = snap.data();
+      const nextStatus = d.presenceStatus ? String(d.presenceStatus) : undefined;
+      const nextUpdatedAt =
+        typeof d.presenceUpdatedAtMs === 'number' ? d.presenceUpdatedAtMs : undefined;
+      const nextExpiresAt =
+        typeof d.presenceExpiresAtMs === 'number' ? d.presenceExpiresAtMs : undefined;
+      const nextParticipant =
+        typeof d.presenceParticipantName === 'string' ? d.presenceParticipantName : null;
+      const nextOnline = Boolean(d.isOnline) && !d.isGroup;
+
+      setSelectedClient((prev) => {
+        if (!prev || prev.id !== activeId) return prev;
+        if (
+          prev.presenceStatus === nextStatus &&
+          prev.presenceUpdatedAtMs === nextUpdatedAt &&
+          prev.presenceExpiresAtMs === nextExpiresAt &&
+          prev.presenceParticipantName === nextParticipant &&
+          prev.isOnline === nextOnline
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          presenceStatus: nextStatus,
+          presenceUpdatedAtMs: nextUpdatedAt,
+          presenceExpiresAtMs: nextExpiresAt,
+          presenceParticipantName: nextParticipant,
+          isOnline: nextOnline,
+        };
+      });
+    });
+    return () => unsub();
+  }, [selectedClient?.id]);
+
+  // Expiração automática exata do indicador "digitando..." caso o contato feche o WhatsApp
+  useEffect(() => {
+    const now = Date.now();
+    let nextExpiry = Infinity;
+    for (const c of clients) {
+      if (c.presenceExpiresAtMs && c.presenceExpiresAtMs > now) {
+        nextExpiry = Math.min(nextExpiry, c.presenceExpiresAtMs);
+      }
+    }
+    if (selectedClient?.presenceExpiresAtMs && selectedClient.presenceExpiresAtMs > now) {
+      nextExpiry = Math.min(nextExpiry, selectedClient.presenceExpiresAtMs);
+    }
+    if (!Number.isFinite(nextExpiry)) return;
+    const delay = Math.max(250, nextExpiry - now + 100);
+    const timerId = window.setTimeout(() => {
+      setPresenceNowMs(Date.now());
+    }, delay);
+    return () => window.clearTimeout(timerId);
+  }, [clients, selectedClient, presenceNowMs]);
+
+  const selectedPresenceActivity = useMemo(
+    () => getActiveChatPresenceActivity(selectedClient, presenceNowMs),
+    [selectedClient, presenceNowMs]
+  );
 
   // Sincroniza nome e foto de perfil do WhatsApp (Z-API) uma vez por sessão quando ausentes/genéricos
   useEffect(() => {
@@ -792,86 +1155,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
     };
   }, [selectedClientId, messageLimit]);
 
-  // 3. Processamento da IA Global em background
-  useEffect(() => {
-    const triggerAiForClient = async (client: Client) => {
-      try {
-        const mensagensRef = collection(db, 'chat', client.id, 'mensagens');
-        const q = query(mensagensRef, orderBy('timestamp', 'desc'), limit(10));
-        const snapshot = await getDocs(q);
-        const messages: Message[] = snapshot.docs
-          .map((docSnap) => {
-            const data = docSnap.data();
-            return {
-              id: docSnap.id,
-              user: String(data.user || 'Cliente'),
-              content: String(data.content || ''),
-              timestamp: data.timestamp?.toDate?.() || new Date(),
-              isAdmin: Boolean(data.isAdmin),
-              source: data.source,
-            };
-          })
-          .reverse();
-
-        const cachedIspfy = getCachedIspfyClient(client.id);
-        const autoContextLines = [
-          client.phone ? `Telefone do contato: ${client.phone}` : '',
-          cachedIspfy
-            ? `Cliente identificado no ISPFY: ID=${cachedIspfy.id}, Nome=${cachedIspfy.nome_razao || cachedIspfy.razao || cachedIspfy.nome || client.name}, CPF/CNPJ=${cachedIspfy.cpf_cnpj || 'N/A'}, Bairro=${cachedIspfy.bairro || 'N/A'}, Cidade=${cachedIspfy.cidade || 'N/A'}`
-            : '',
-        ]
-          .filter(Boolean)
-          .join('\n');
-
-        const response = await aiService.generateResponse(messages, client.name, {
-          contextInfo: autoContextLines || undefined,
-          mode: 'autonomous',
-        });
-        if (!response?.trim()) return;
-
-        await addDoc(collection(db, 'chat', client.id, 'mensagens'), {
-          user: 'Josué (IA)',
-          content: response,
-          timestamp: new Date(),
-          isAdmin: true,
-          source: 'app',
-          isPrivate: false,
-          deliveryStatus: 'SENDING',
-        });
-        await setDoc(
-          doc(db, 'chat', client.id),
-          {
-            lastMessage: response,
-            lastMessageTime: new Date(),
-            unreadCount: 0,
-          },
-          { merge: true }
-        );
-      } catch (e) {
-        console.error('Erro na IA background:', e);
-      }
-    };
-
-    clients.forEach((client) => {
-      const prevClient = previousClientsRef.current.find((c) => c.id === client.id);
-      if (
-        prevClient &&
-        !client.isGroup &&
-        client.lastMessageTime > prevClient.lastMessageTime &&
-        client.unreadCount > 0
-      ) {
-        const messageIdentifier = `${client.id}_${client.lastMessageTime.getTime()}`;
-        if (!processedMessageIdsRef.current.has(messageIdentifier)) {
-          processedMessageIdsRef.current.add(messageIdentifier);
-          if (globalAiEnabled || client.aiEnabled) {
-            triggerAiForClient(client);
-          }
-        }
-      }
-    });
-
-    previousClientsRef.current = clients;
-  }, [clients, globalAiEnabled, getCachedIspfyClient]);
+  // O atendimento autônomo do Josué IA é executado exclusivamente pelo webhook do servidor (sem loop duplicado no navegador).
 
   // Upload de arquivo para o Firebase Storage com progresso real
   const uploadFileToStorage = useCallback(
@@ -931,32 +1215,43 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
       let finalMedia = options?.mediaOverride;
       const currentStaged = stagedMediaRef.current;
       if (!finalMedia && currentStaged) {
-        setUploadingMedia(true);
-        setUploadProgress(5);
-        try {
-          const url = await uploadFileToStorage(targetId, currentStaged.file, (pct) =>
-            setUploadProgress(pct)
-          );
+        if (currentStaged.remoteUrl) {
           finalMedia = {
             type: currentStaged.type,
-            url,
-            name: currentStaged.file.name,
-            mimeType: currentStaged.file.type || undefined,
-            size: currentStaged.file.size,
+            url: currentStaged.remoteUrl,
+            name: currentStaged.remoteFileName || currentStaged.file.name,
+            mimeType: currentStaged.remoteMimeType || currentStaged.file.type || 'application/pdf',
+            ...(currentStaged.remoteSize ? { size: currentStaged.remoteSize } : {}),
           };
           setStagedMedia(null);
-        } catch {
-          toast({
-            title: 'Erro no upload do arquivo',
-            description: 'Não foi possível subir o anexo para envio no WhatsApp.',
-            variant: 'destructive',
-          });
-          setUploadingMedia(false);
-          setUploadProgress(0);
-          return false;
-        } finally {
-          setUploadingMedia(false);
-          setUploadProgress(0);
+        } else {
+          setUploadingMedia(true);
+          setUploadProgress(5);
+          try {
+            const url = await uploadFileToStorage(targetId, currentStaged.file, (pct) =>
+              setUploadProgress(pct)
+            );
+            finalMedia = {
+              type: currentStaged.type,
+              url,
+              name: currentStaged.file.name,
+              mimeType: currentStaged.file.type || undefined,
+              size: currentStaged.file.size,
+            };
+            setStagedMedia(null);
+          } catch {
+            toast({
+              title: 'Erro no upload do arquivo',
+              description: 'Não foi possível subir o anexo para envio no WhatsApp.',
+              variant: 'destructive',
+            });
+            setUploadingMedia(false);
+            setUploadProgress(0);
+            return false;
+          } finally {
+            setUploadingMedia(false);
+            setUploadProgress(0);
+          }
         }
       }
 
@@ -1498,6 +1793,11 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
         customNameLocked: Boolean(customTypedName),
       };
       setSelectedClient(newClient);
+      setArchiveDirectory((prev) =>
+        prev.length > 0
+          ? [newClient, ...prev.filter((item) => item.id !== newClient.id)]
+          : prev
+      );
       setShowNewChatModal(false);
       setNewChatPhone('');
       setNewChatName('');
@@ -1545,6 +1845,11 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
       );
       setSelectedClient((prev) =>
         prev && prev.id === chatId ? { ...prev, name: trimmed, customNameLocked: true } : prev
+      );
+      setArchiveDirectory((prev) =>
+        prev.map((item) =>
+          item.id === chatId ? { ...item, name: trimmed, customNameLocked: true } : item
+        )
       );
       setEditingContactName(false);
 
@@ -1680,9 +1985,25 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
         current.name,
         {
           mode: 'copilot',
+          chatId: current.id,
+          clientPhone: current.phone,
           contextInfo: contextLines.filter(Boolean).join('\n') || undefined,
         }
       );
+
+      if (result.stagedPdf?.url) {
+        const pdfFile = new File([], result.stagedPdf.name, {
+          type: result.stagedPdf.mimeType || 'application/pdf',
+        });
+        setStagedMedia({
+          file: pdfFile,
+          type: 'document',
+          previewUrl: result.stagedPdf.url,
+          remoteUrl: result.stagedPdf.url,
+          remoteFileName: result.stagedPdf.name,
+          remoteMimeType: result.stagedPdf.mimeType || 'application/pdf',
+        });
+      }
 
       if (result.text?.trim()) {
         const engineLabel =
@@ -1692,8 +2013,12 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
               ? 'Gemini IA'
               : 'IA';
         toast({
-          title: `Sugestão ${engineLabel} pronta`,
-          description: 'Revise o texto e aperte Enter para enviar.',
+          title: result.stagedPdf?.url
+            ? `Sugestão ${engineLabel} + PDF da fatura prontos`
+            : `Sugestão ${engineLabel} pronta`,
+          description: result.stagedPdf?.url
+            ? 'O boleto em PDF já foi anexado abaixo. Revise o texto e aperte Enter para enviar.'
+            : 'Revise o texto e aperte Enter para enviar.',
         });
         return result.text.trim();
       }
@@ -1725,15 +2050,35 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
   );
 
   const filteredClients = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
-    return clients.filter((c) => {
-      const matchesSearch =
-        !q ||
-        c.name.toLowerCase().includes(q) ||
-        c.id.toLowerCase().includes(q) ||
-        (c.phone || '').toLowerCase().includes(q) ||
-        (c.protocol || '').toLowerCase().includes(q);
-      if (!matchesSearch) return false;
+    const raw = searchTerm.trim();
+    const qNorm = normalizeSearchText(raw);
+    const qDigits = raw.replace(/\D/g, '');
+
+    const sourceList = (() => {
+      if (!qNorm || archiveDirectory.length === 0) {
+        return clients;
+      }
+      const mergedById = new Map<string, Client>();
+      for (const c of clients) {
+        mergedById.set(c.id, c);
+      }
+      for (const archived of archiveDirectory) {
+        const existing = mergedById.get(archived.id);
+        if (existing) {
+          if (!existing.ispfyName && archived.ispfyName) {
+            mergedById.set(archived.id, { ...existing, ispfyName: archived.ispfyName });
+          }
+        } else {
+          mergedById.set(archived.id, archived);
+        }
+      }
+      return Array.from(mergedById.values()).sort(
+        (a, b) => b.lastMessageTime.getTime() - a.lastMessageTime.getTime()
+      );
+    })();
+
+    return sourceList.filter((c) => {
+      if (!matchesClientSearchQuery(c, qNorm, qDigits)) return false;
       if (chatFilter === 'unread') return c.unreadCount > 0;
       if (chatFilter === 'groups') return Boolean(c.isGroup);
       if (chatFilter === 'ai') return Boolean(c.aiEnabled);
@@ -1742,7 +2087,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
       }
       return true;
     });
-  }, [clients, searchTerm, chatFilter]);
+  }, [clients, archiveDirectory, searchTerm, chatFilter]);
 
   const currentMessages = useMemo(
     () => (selectedClient ? clientMessages[selectedClient.id] || [] : []),
@@ -2112,7 +2457,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
 
                     <div className="space-y-1">
                       <div
-                        onClick={() => setGlobalAiEnabled(!globalAiEnabled)}
+                        onClick={() => handleToggleGlobalAi(!globalAiEnabled)}
                         className="flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl hover:bg-secondary/70 cursor-pointer transition-colors"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
@@ -2136,7 +2481,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                         </div>
                         <Switch
                           checked={globalAiEnabled}
-                          onCheckedChange={setGlobalAiEnabled}
+                          onCheckedChange={handleToggleGlobalAi}
                           onClick={(e) => e.stopPropagation()}
                           aria-label="Ativar Bot Global nos chats"
                         />
@@ -2272,7 +2617,12 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
               />
-              {searchTerm && (
+              {searchingArchive ? (
+                <Loader2
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 animate-spin text-primary"
+                  aria-label="Buscando no histórico completo"
+                />
+              ) : searchTerm ? (
                 <button
                   type="button"
                   onClick={() => setSearchTerm('')}
@@ -2281,7 +2631,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
-              )}
+              ) : null}
             </div>
 
             {workspacePrefs.showTagFilterBar && (
@@ -2339,6 +2689,11 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                 <Loader2 className="w-4 h-4 animate-spin" />
                 Carregando conversas...
               </div>
+            ) : searchingArchive && filteredClients.length === 0 ? (
+              <div className="p-6 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
+                <Loader2 className="w-4 h-4 animate-spin text-primary" />
+                Pesquisando em todo o histórico de conversas...
+              </div>
             ) : filteredClients.length === 0 ? (
               <div className="p-6 text-center text-xs text-muted-foreground space-y-2.5">
                 <p>
@@ -2346,6 +2701,17 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                     ? 'Nenhum grupo do WhatsApp sincronizado ainda.'
                     : 'Nenhuma conversa encontrada.'}
                 </p>
+                {searchTerm.trim() && chatFilter !== 'all' && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setChatFilter('all')}
+                    className="h-8 text-xs rounded-xl"
+                  >
+                    Buscar em Todas as conversas
+                  </Button>
+                )}
                 {chatFilter === 'groups' && (
                   <Button
                     type="button"
@@ -2374,10 +2740,13 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                   compact={workspacePrefs.compactList}
                   showAvatar={workspacePrefs.showListAvatars}
                   showTags={workspacePrefs.showListTags}
+                  presenceLabel={
+                    getActiveChatPresenceActivity(client, presenceNowMs)?.label || null
+                  }
                 />
               ))
             )}
-            {!loading && clients.length >= clientLimit - 5 && (
+            {!loading && !searchTerm.trim() && clients.length >= clientLimit - 5 && (
               <div className="pt-2 pb-1 flex justify-center">
                 <Button
                   type="button"
@@ -2537,26 +2906,49 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                     )}
                     <div className="flex items-center gap-2 flex-wrap">
                       {selectedClient.isGroup ? (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-teal-600 dark:text-teal-400 bg-teal-500/10 px-1.5 py-0.5 rounded border border-teal-500/20">
-                          <Users className="w-2.5 h-2.5" />
-                          Grupo WhatsApp
-                        </span>
+                        <>
+                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-teal-600 dark:text-teal-400 bg-teal-500/10 px-1.5 py-0.5 rounded border border-teal-500/20">
+                            <Users className="w-2.5 h-2.5" />
+                            Grupo WhatsApp
+                          </span>
+                          {selectedPresenceActivity && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-400 animate-pulse">
+                              {selectedPresenceActivity.kind === 'recording' ? (
+                                <Mic className="w-2.5 h-2.5" />
+                              ) : (
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                              )}
+                              {selectedPresenceActivity.label}
+                            </span>
+                          )}
+                        </>
                       ) : (
                         <>
-                          <StatusHelpTooltip
-                            info={getChatPresenceExplanation(Boolean(selectedClient.isOnline))}
-                            side="bottom"
-                            showHelpIcon
-                          >
-                            <span
-                              className={`text-[10px] font-medium ${selectedClient.isOnline
-                                  ? 'text-emerald-500'
-                                  : 'text-muted-foreground'
-                                }`}
-                            >
-                              {selectedClient.isOnline ? 'Online' : 'WhatsApp'}
+                          {selectedPresenceActivity ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                              {selectedPresenceActivity.kind === 'recording' ? (
+                                <Mic className="w-2.5 h-2.5 animate-pulse" />
+                              ) : (
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                              )}
+                              {selectedPresenceActivity.label}
                             </span>
-                          </StatusHelpTooltip>
+                          ) : (
+                            <StatusHelpTooltip
+                              info={getChatPresenceExplanation(Boolean(selectedClient.isOnline))}
+                              side="bottom"
+                              showHelpIcon
+                            >
+                              <span
+                                className={`text-[10px] font-medium ${selectedClient.isOnline
+                                    ? 'text-emerald-500'
+                                    : 'text-muted-foreground'
+                                  }`}
+                              >
+                                {selectedClient.isOnline ? 'Online' : 'WhatsApp'}
+                              </span>
+                            </StatusHelpTooltip>
+                          )}
                           <span className="text-[10px] text-muted-foreground/60">•</span>
                           <span className="text-[10px] text-muted-foreground font-mono truncate">
                             {selectedClient.phone || selectedClient.id}
@@ -2584,6 +2976,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                             <button
                               type="button"
                               onClick={() => setShowClientInfo(true)}
+                              title="Atualizado automaticamente a cada 10s — clique para abrir detalhes da fibra"
                               className={`inline-flex items-center gap-1.5 text-[10px] font-bold px-2 py-0.5 rounded-full border transition-opacity hover:opacity-85 ${ontMeta.badgeClass}`}
                             >
                               <span className={`w-1.5 h-1.5 rounded-full ${ontMeta.dotClass}`} />
@@ -2936,6 +3329,22 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                       />
                     );
                   })}
+                  {selectedPresenceActivity && (
+                    <div className="flex justify-start pt-1">
+                      <div className="inline-flex items-center gap-2 px-3 py-2 rounded-2xl rounded-tl-sm bg-card border border-border/70 shadow-sm text-xs text-emerald-600 dark:text-emerald-400 font-medium">
+                        {selectedPresenceActivity.kind === 'recording' ? (
+                          <Mic className="w-3.5 h-3.5 animate-pulse shrink-0" />
+                        ) : (
+                          <span className="inline-flex items-center gap-1 shrink-0" aria-hidden="true">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:-0.24s]" />
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:-0.12s]" />
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce" />
+                          </span>
+                        )}
+                        <span>{selectedPresenceActivity.label}</span>
+                      </div>
+                    </div>
+                  )}
                   <div ref={messagesEndRef} />
                 </div>
 
@@ -3022,6 +3431,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                 clientId={selectedClient.id}
                 clientPhone={selectedClient.phone}
                 clientName={selectedClient.name}
+                isActive={isRouteActive}
                 onSendMessage={handleSendMessage}
                 onOntResolved={handleOntResolved}
                 onIspfyClientResolved={reportActiveChatIspfyClient}

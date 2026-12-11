@@ -2,22 +2,35 @@ import { httpsCallable } from "firebase/functions";
 import { functions } from "@/config/firebase";
 import { Message } from "@/types/dashboard";
 
+export interface AiStagedPdfPayload {
+  url: string;
+  name: string;
+  mimeType: string;
+  invoiceId?: string;
+  caption?: string;
+}
+
 interface AiChatRequest {
   messages: Array<{ content: string; isAdmin: boolean; user?: string }>;
   clientName: string;
   contextInfo?: string;
   mode?: "autonomous" | "copilot";
+  chatId?: string;
+  clientPhone?: string;
 }
 
 export interface AiChatResponse {
   text: string;
   provider?: "groq" | "gemini";
   model?: string;
+  stagedPdf?: AiStagedPdfPayload;
 }
 
 export interface AiGenerateOptions {
   contextInfo?: string;
   mode?: "autonomous" | "copilot";
+  chatId?: string;
+  clientPhone?: string;
 }
 
 /**
@@ -49,6 +62,8 @@ export const aiService = {
         clientName,
         contextInfo: options?.contextInfo,
         mode: options?.mode,
+        chatId: options?.chatId,
+        clientPhone: options?.clientPhone,
       });
 
       if (result.data?.text) {
@@ -56,6 +71,7 @@ export const aiService = {
           text: result.data.text,
           provider: result.data.provider,
           model: result.data.model,
+          ...(result.data.stagedPdf ? { stagedPdf: result.data.stagedPdf } : {}),
         };
       }
 

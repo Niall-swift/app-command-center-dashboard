@@ -25,7 +25,12 @@ import {
 } from 'lucide-react';
 import { doc, setDoc } from 'firebase/firestore';
 import { db } from '@/config/firebase';
-import { smartOltService } from '@/services/smartolt/smartOltService';
+import {
+  SMARTOLT_AUTO_REFRESH_MS,
+  mergeSmartOltLiveOnu,
+  smartOltService,
+} from '@/services/smartolt/smartOltService';
+import { useSmartOltLivePolling } from '@/hooks/useSmartOltLivePolling';
 import { getOntStatusMeta } from '@/utils/smartOltUi';
 import { StatusHelpTooltip } from '@/components/ui/status-help-tooltip';
 import {
@@ -50,6 +55,7 @@ interface ClientOntStatusCardProps {
   savedOnuId?: string | null;
   pppoeLogins: string[];
   fullNames: string[];
+  isActive?: boolean;
   onSendMessage?: (message: string) => void;
   onOntResolved?: (onu: SmartOltOnu | null) => void;
 }
@@ -186,11 +192,14 @@ export const ClientOntStatusCard = React.memo(function ClientOntStatusCard({
   savedOnuId,
   pppoeLogins,
   fullNames,
+  isActive = true,
   onSendMessage,
   onOntResolved,
 }: ClientOntStatusCardProps) {
   const [loading, setLoading] = useState(false);
   const [liveRefreshing, setLiveRefreshing] = useState(false);
+  const [autoRefreshing, setAutoRefreshing] = useState(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
   const [onu, setOnu] = useState<SmartOltOnu | null>(null);
   const [matchReason, setMatchReason] = useState<SmartOltMatchReason>('none');
   const [candidates, setCandidates] = useState<SmartOltOnu[]>([]);
@@ -214,6 +223,10 @@ export const ClientOntStatusCard = React.memo(function ClientOntStatusCard({
   const loginsKey = pppoeLogins.join('||');
   const namesKey = fullNames.join('||');
   const prevGraphRef = useRef<string | null>(null);
+  const onuRef = useRef<SmartOltOnu | null>(onu);
+  onuRef.current = onu;
+  const onOntResolvedRef = useRef(onOntResolved);
+  onOntResolvedRef.current = onOntResolved;
 
   useEffect(() => {
     prevGraphRef.current = graphUrl;
@@ -230,6 +243,7 @@ export const ClientOntStatusCard = React.memo(function ClientOntStatusCard({
   // Reseta estado ao trocar de cliente no chat
   useEffect(() => {
     setOnu(null);
+    setLastUpdatedAt(null);
     setMatchReason('none');
     setCandidates([]);
     setDiagnostics(null);
@@ -245,6 +259,27 @@ export const ClientOntStatusCard = React.memo(function ClientOntStatusCard({
     }
     onOntResolved?.(null);
   }, [clientId, onOntResolved]);
+
+  const activeOnuExternalId = onu ? onu.unique_external_id || onu.id : null;
+
+  // Atualiza status e sinal óptico da ONT automaticamente a cada 10 segundos enquanto visível
+  useSmartOltLivePolling({
+    onuExternalId: activeOnuExternalId,
+    enabled: isActive && Boolean(activeOnuExternalId),
+    intervalMs: SMARTOLT_AUTO_REFRESH_MS,
+    immediate: true,
+    onRefreshingChange: setAutoRefreshing,
+    onLiveOnu: (liveOnu) => {
+      const current = onuRef.current;
+      const merged = current ? mergeSmartOltLiveOnu(current, liveOnu) : liveOnu;
+      setOnu(merged);
+      setDiagnostics((prev) =>
+        prev ? { ...prev, onu: mergeSmartOltLiveOnu(prev.onu, liveOnu) } : prev
+      );
+      setLastUpdatedAt(new Date());
+      onOntResolvedRef.current?.(merged);
+    },
+  });
 
   // Busca automática da ONT no SmartOLT (prioriza ID salvo -> login PPPoE exato -> nome completo)
   useEffect(() => {
@@ -327,6 +362,7 @@ export const ClientOntStatusCard = React.memo(function ClientOntStatusCard({
       if (diag) {
         setDiagnostics(diag);
         setOnu(diag.onu);
+        setLastUpdatedAt(new Date());
         if (diag.details?.vlan || (diag.details?.vlans && diag.details.vlans.length > 0)) {
           setVlanInfo({
             vlan: diag.details.vlan || diag.details.vlans?.[0] || '',
@@ -473,7 +509,20 @@ export const ClientOntStatusCard = React.memo(function ClientOntStatusCard({
           <Radio className="w-3.5 h-3.5 text-primary shrink-0" />
           Fibra / ONT (SmartOLT)
         </CardTitle>
-        <div className="flex items-center gap-0.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
+          {onu && isActive && (
+            <span
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 text-[9px] font-bold"
+              title={
+                lastUpdatedAt
+                  ? `Atualização automática a cada 10s • Última leitura às ${lastUpdatedAt.toLocaleTimeString('pt-BR')}`
+                  : 'Atualização automática a cada 10s'
+              }
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              10s
+            </span>
+          )}
           <Button
             size="icon"
             variant="ghost"
@@ -490,9 +539,11 @@ export const ClientOntStatusCard = React.memo(function ClientOntStatusCard({
               className="h-6 w-6 text-muted-foreground hover:text-primary"
               disabled={liveRefreshing}
               onClick={handleLoadLiveDiagnostics}
-              title="Ler status e sinal ao vivo direto na OLT"
+              title="Ler status e sinal ao vivo direto na OLT agora"
             >
-              <RefreshCw className={`w-3 h-3 ${liveRefreshing ? 'animate-spin' : ''}`} />
+              <RefreshCw
+                className={`w-3 h-3 ${liveRefreshing || autoRefreshing ? 'animate-spin' : ''}`}
+              />
             </Button>
           )}
         </div>
@@ -590,10 +641,17 @@ export const ClientOntStatusCard = React.memo(function ClientOntStatusCard({
                 )}
               </div>
               <p className="text-[10px] text-muted-foreground leading-snug">{meta.hint}</p>
-              {onu.last_status_change && (
-                <p className="text-[9px] text-muted-foreground/80 font-mono">
-                  Última mudança: {formatStatusTimestamp(onu.last_status_change)}
-                </p>
+              {(onu.last_status_change || lastUpdatedAt) && (
+                <div className="flex items-center justify-between gap-2 flex-wrap text-[9px] text-muted-foreground/80 font-mono">
+                  {onu.last_status_change ? (
+                    <span>Última mudança: {formatStatusTimestamp(onu.last_status_change)}</span>
+                  ) : (
+                    <span />
+                  )}
+                  {lastUpdatedAt && (
+                    <span>OLT: {lastUpdatedAt.toLocaleTimeString('pt-BR')}</span>
+                  )}
+                </div>
               )}
             </div>
 

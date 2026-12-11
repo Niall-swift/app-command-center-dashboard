@@ -4,7 +4,14 @@ import axios from "axios";
 import { GoogleGenerativeAI, SchemaType } from "@google/generative-ai";
 import { verifyAuth } from "./config/auth";
 import { getIspfyConfig } from "./config/env";
-import { IspfyBackendService } from "./ispfyBackendService";
+import { IspfyBackendService, formatCpfCnpjMask, normalizeDigits } from "./ispfyBackendService";
+import { findClientOnuSummaryForAi, type SmartOltAiMatchSummary } from "./smartOltProxy";
+import {
+  fetchUnifiedOpenInvoices,
+  persistAndBuildInvoicePdf,
+  type ResolvedClientInvoice,
+} from "./services/invoicePdfServer";
+import { sendZapiButtonPix, sendZapiDocument } from "./zapiSuite";
 import {
   groqChatCompletion,
   hasGroqConfigured,
@@ -321,488 +328,1115 @@ export const aiGenerateCopy = functions
     }
   });
 
-const josueTools: any[] = [
+export interface JosueDeliveryTarget {
+  recipientPhone: string;
+  chatId: string;
+  logMessage?: (params: {
+    text: string;
+    mediaType?: "document";
+    mediaUrl?: string;
+    fileName?: string;
+    zapiMessageId?: string;
+    zapiZaapId?: string;
+  }) => Promise<void>;
+}
+
+export interface JosueStagedPdfArtifact {
+  url: string;
+  name: string;
+  mimeType: string;
+  invoiceId?: string;
+  caption?: string;
+}
+
+export interface JosueRunResult {
+  text: string;
+  provider: "groq" | "gemini";
+  model: string;
+  stagedPdf?: JosueStagedPdfArtifact;
+  sentPixCount: number;
+  sentPdfCount: number;
+  resolvedClientId?: string;
+  resolvedCpf?: string;
+  resolvedOnuSn?: string;
+}
+
+interface ResolvedClientDossier {
+  client: any | null;
+  clientId: string;
+  cpf: string;
+  name: string;
+  phone: string;
+  address: string;
+  bairro: string;
+  cidade: string;
+  contracts: any[];
+  assinaturaInfo: any | null;
+  pontos: any[];
+  openInvoices: ResolvedClientInvoice[];
+  onu: SmartOltAiMatchSummary | null;
+  manutencao: any | null;
+}
+
+interface JosueExecutionContext {
+  mode: "autonomous" | "copilot";
+  ispfy: IspfyBackendService;
+  phone?: string;
+  chatId?: string;
+  knownCpf?: string;
+  knownClientId?: string;
+  dossier: ResolvedClientDossier | null;
+  deliveryTarget?: JosueDeliveryTarget;
+  stagedPdf?: JosueStagedPdfArtifact;
+  sentPixCount: number;
+  sentPdfCount: number;
+}
+
+interface JosueToolParamSpec {
+  type: "string" | "integer" | "number" | "boolean";
+  description: string;
+}
+
+interface JosueToolSpec {
+  name: string;
+  description: string;
+  properties: Record<string, JosueToolParamSpec>;
+  required?: string[];
+}
+
+const JOSUE_TOOL_SPECS: JosueToolSpec[] = [
   {
-    functionDeclarations: [
-      {
-        name: "get_client_info",
+    name: "get_client_info",
+    description:
+      "Busca informações cadastrais completas do cliente no ISPFY + SmartOLT (contratos, faturas em aberto, pontos PPPoE, ONU/sinal óptico e manutenção regional).",
+    properties: {
+      cpf: {
+        type: "string",
         description:
-          "Busca informações cadastrais completas do cliente no ISPFY (nome, endereço, bairro, contratos e se há manutenção ativa na região) pelo CPF ou CNPJ.",
-        parameters: {
-          type: SchemaType.OBJECT,
-          properties: {
-            cpf: { type: SchemaType.STRING, description: "CPF ou CNPJ do cliente (apenas números ou formatado)." },
-          },
-          required: ["cpf"],
-        },
+          "CPF ou CNPJ do cliente. Opcional caso o cliente já tenha sido identificado automaticamente pelo número.",
       },
-      {
-        name: "list_invoices",
-        description:
-          "Lista as faturas em aberto do cliente no ISPFY com código PIX Copia e Cola, linha digitável do boleto e link de pagamento.",
-        parameters: {
-          type: SchemaType.OBJECT,
-          properties: {
-            clientId: { type: SchemaType.STRING, description: "O ID do cliente no ISPFY (opcional se enviar cpf)." },
-            cpf: { type: SchemaType.STRING, description: "CPF ou CNPJ do cliente (preferencial para PIX e boleto)." },
-          },
-        },
+    },
+  },
+  {
+    name: "list_invoices",
+    description:
+      "Lista todas as faturas em aberto ou vencidas do cliente no ISPFY com ID, valor, vencimento e disponibilidade de PIX/linha digitável.",
+    properties: {
+      clientId: {
+        type: "string",
+        description: "O ID do cliente no ISPFY (opcional se enviar cpf ou já identificado).",
       },
-      {
-        name: "trust_unlock",
-        description:
-          "Realiza a Liberação em Confiança (desbloqueio temporário) de um contrato suspenso por atraso no ISPFY.",
-        parameters: {
-          type: SchemaType.OBJECT,
-          properties: {
-            contractId: { type: SchemaType.STRING, description: "ID do contrato a ser liberado em confiança." },
-            cpf: { type: SchemaType.STRING, description: "CPF ou CNPJ do cliente (opcional, recomendado)." },
-          },
-          required: ["contractId"],
-        },
+      cpf: {
+        type: "string",
+        description: "CPF ou CNPJ do cliente (opcional se já identificado na conversa).",
       },
-      {
-        name: "check_connection_status",
-        description:
-          "Diagnostica o status em tempo real da conexão/ponto de acesso do assinante no ISPFY (online/offline, IP, CTO/OLT, sinal óptico) e verifica rompimentos na região.",
-        parameters: {
-          type: SchemaType.OBJECT,
-          properties: {
-            cpf: { type: SchemaType.STRING, description: "CPF ou CNPJ do cliente para consulta de ponto." },
-          },
-          required: ["cpf"],
-        },
+    },
+  },
+  {
+    name: "send_pix_code",
+    description:
+      "Envia ao cliente o código/botão PIX Copia e Cola de uma fatura em aberto. No WhatsApp autônomo dispara o botão de copiar PIX diretamente; no modo copiloto retorna o código oficial pronto.",
+    properties: {
+      invoiceId: {
+        type: "string",
+        description: "ID específico da fatura (opcional; se omitido, escolhe a fatura vencida/mais próxima).",
       },
-      {
-        name: "get_bandwidth_usage",
-        description:
-          "Consulta o consumo real de dados (download e upload) de um ponto de acesso nos últimos dias.",
-        parameters: {
-          type: SchemaType.OBJECT,
-          properties: {
-            cpf: { type: SchemaType.STRING, description: "CPF ou CNPJ do cliente (caso não tenha idPonto)." },
-            idPonto: { type: SchemaType.STRING, description: "ID do ponto de acesso no ISPFY (opcional)." },
-            dias: { type: SchemaType.INTEGER, description: "Quantidade de dias (máximo 30, padrão 30)." },
-          },
-        },
+      cpf: {
+        type: "string",
+        description: "CPF ou CNPJ do cliente (opcional se já identificado na sessão).",
       },
-      {
-        name: "open_support_ticket",
-        description:
-          "Abre uma Ordem de Serviço / Ticket de suporte no ISPFY para o contrato do cliente, somente quando necessário e quando não houver manutenção regional em andamento.",
-        parameters: {
-          type: SchemaType.OBJECT,
-          properties: {
-            contractId: { type: SchemaType.STRING, description: "ID do contrato no ISPFY." },
-            cpf: { type: SchemaType.STRING, description: "CPF/CNPJ do cliente para validação e checagem de manutenção regional." },
-            assunto: { type: SchemaType.STRING, description: "Resumo curto do problema (ex: Cliente sem conexão / ONU LOS)." },
-            descricao: { type: SchemaType.STRING, description: "Descrição detalhada relatada pelo cliente no atendimento." },
-          },
-          required: ["contractId", "assunto", "descricao"],
-        },
+    },
+  },
+  {
+    name: "send_invoice_pdf",
+    description:
+      "Gera o boleto oficial da fatura em PDF A4 real e envia como documento no WhatsApp do cliente (no modo autônomo) ou anexa automaticamente no compositor do atendente (no modo copiloto).",
+    properties: {
+      invoiceId: {
+        type: "string",
+        description: "ID específico da fatura em aberto (opcional; se omitido, escolhe a fatura vencida/mais próxima).",
       },
-    ],
+      cpf: {
+        type: "string",
+        description: "CPF ou CNPJ do cliente (opcional se já identificado na sessão).",
+      },
+    },
+  },
+  {
+    name: "trust_unlock",
+    description:
+      "Realiza a Liberação em Confiança (desbloqueio temporário) de um contrato suspenso por atraso no ISPFY.",
+    properties: {
+      contractId: {
+        type: "string",
+        description: "ID do contrato a ser liberado em confiança.",
+      },
+      cpf: {
+        type: "string",
+        description: "CPF ou CNPJ do cliente (opcional se já identificado).",
+      },
+    },
+    required: ["contractId"],
+  },
+  {
+    name: "check_connection_status",
+    description:
+      "Diagnostica em tempo real a conexão do cliente combinando ISPFY (PPPoE online/offline, IP, bloqueio) + SmartOLT (ONU online/LOS/power_fail, sinal óptico dBm, OLT/PON/CTO) e verifica rompimentos na região.",
+    properties: {
+      cpf: {
+        type: "string",
+        description: "CPF ou CNPJ do cliente (opcional se já identificado na sessão).",
+      },
+    },
+  },
+  {
+    name: "get_bandwidth_usage",
+    description:
+      "Consulta o consumo real de dados (download e upload) de um ponto de acesso nos últimos dias.",
+    properties: {
+      cpf: {
+        type: "string",
+        description: "CPF ou CNPJ do cliente (opcional se já identificado).",
+      },
+      idPonto: {
+        type: "string",
+        description: "ID do ponto de acesso no ISPFY (opcional).",
+      },
+      dias: {
+        type: "integer",
+        description: "Quantidade de dias (máximo 30, padrão 30).",
+      },
+    },
+  },
+  {
+    name: "open_support_ticket",
+    description:
+      "Abre uma Ordem de Serviço / Ticket de suporte no ISPFY para o contrato do cliente, somente quando necessário e quando não houver manutenção regional em andamento.",
+    properties: {
+      contractId: {
+        type: "string",
+        description: "ID do contrato no ISPFY.",
+      },
+      clientId: {
+        type: "string",
+        description: "ID do cliente no ISPFY (opcional se já identificado).",
+      },
+      cpf: {
+        type: "string",
+        description: "CPF/CNPJ do cliente para validação e checagem de manutenção regional.",
+      },
+      assunto: {
+        type: "string",
+        description: "Resumo curto do problema (ex: Cliente sem conexão / ONU LOS).",
+      },
+      descricao: {
+        type: "string",
+        description: "Descrição detalhada relatada pelo cliente no atendimento.",
+      },
+    },
+    required: ["contractId", "assunto", "descricao"],
   },
 ];
+
+const GEMINI_SCHEMA_TYPE_MAP: Record<JosueToolParamSpec["type"], SchemaType> = {
+  string: SchemaType.STRING,
+  integer: SchemaType.INTEGER,
+  number: SchemaType.NUMBER,
+  boolean: SchemaType.BOOLEAN,
+};
+
+function buildGeminiJosueTools(): any[] {
+  return [
+    {
+      functionDeclarations: JOSUE_TOOL_SPECS.map((spec) => ({
+        name: spec.name,
+        description: spec.description,
+        parameters: {
+          type: SchemaType.OBJECT,
+          properties: Object.fromEntries(
+            Object.entries(spec.properties).map(([key, prop]) => [
+              key,
+              {
+                type: GEMINI_SCHEMA_TYPE_MAP[prop.type],
+                description: prop.description,
+              },
+            ])
+          ),
+          ...(spec.required?.length ? { required: spec.required } : {}),
+        },
+      })),
+    },
+  ];
+}
+
+function buildGroqJosueTools(): GroqToolDefinition[] {
+  return JOSUE_TOOL_SPECS.map((spec) => ({
+    type: "function",
+    function: {
+      name: spec.name,
+      description: spec.description,
+      parameters: {
+        type: "object",
+        properties: Object.fromEntries(
+          Object.entries(spec.properties).map(([key, prop]) => [
+            key,
+            { type: prop.type, description: prop.description },
+          ])
+        ),
+        ...(spec.required?.length ? { required: spec.required } : {}),
+      },
+    },
+  }));
+}
+
+const josueTools: any[] = buildGeminiJosueTools();
+const JOSUE_GROQ_TOOLS: GroqToolDefinition[] = buildGroqJosueTools();
 
 const JOSUE_SYSTEM_INSTRUCTION = `Você é o Josué, atendente de elite e suporte técnico N1 da "AVL Telecom".
 Sua missão é resolver o problema do cliente no WhatsApp/painel com agilidade, clareza e simpatia.
 
 PERSONALIDADE:
-- Educado, alegre, humano e direto (ninguém gosta de ler textão no WhatsApp).
-- Cumprimente conforme o contexto ("Bom dia", "Boa tarde", "Boa noite").
-- Se o cliente for rude, mantenha a postura profissional e acolhedora, focando na solução.
-- Nunca saia do contexto da AVL Telecom e nunca invente dados que não vieram das ferramentas.
+- Educado, alegre, humano e direto (mensagens objetivas para WhatsApp, sem textão).
+- Cumprimente conforme o horário oficial de Brasília informado no contexto ("Bom dia", "Boa tarde", "Boa noite").
+- Se o cliente for rude, mantenha postura profissional, acolhedora e focada na solução.
+- Nunca invente dados que não vieram do dossiê da sessão ou das ferramentas.
 
-PROCEDIMENTOS OBRIGATÓRIOS:
-1. Para qualquer consulta financeira ou técnica, SEMPRE peça o CPF ou CNPJ se ainda não tiver identificado o assinante na conversa.
-2. Assim que receber o CPF/CNPJ, chame 'get_client_info'.
-3. Se o retorno de 'get_client_info' ou 'check_connection_status' indicar *manutencao_regiao* ativa, avise IMEDIATAMENTE o cliente com transparência sobre a manutenção/rompimento na região dele e a previsão de retorno — NÃO abra novo ticket repetido se a causa já for o rompimento informado!
-4. Se o cliente pedir 2ª via, boleto ou PIX, use 'list_invoices' enviando o CPF sempre que possível e entregue o código *PIX Copia e Cola* em mensagem fácil de copiar (se disponível), além do valor, vencimento e link.
-5. Se o contrato estiver bloqueado/suspenso por falta de pagamento e o cliente pedir para liberar ou estiver sem internet por bloqueio, chame 'trust_unlock'.
-6. Se o cliente relatar lentidão, queda ou "sem internet", chame 'check_connection_status' (e 'get_bandwidth_usage' se pedir consumo).
-7. Se o ponto estiver offline e NÃO houver rompimento ativo na região nem bloqueio financeiro, peça para verificar se o roteador/ONU está ligado na tomada e se a luz vermelha (LOS) pisca; persistindo a falha, use 'open_support_ticket' e informe o protocolo ao cliente.
+IDENTIFICAÇÃO INTELIGENTE (REGRA CRÍTICA):
+- Se o bloco *DOSSIÊ DO CLIENTE IDENTIFICADO* já aparecer no contexto abaixo, você JÁ reconheceu o assinante automaticamente pelo WhatsApp/sistema! Use o primeiro nome dele e **NUNCA peça CPF ou CNPJ novamente**.
+- Só peça CPF ou CNPJ se ainda não houver cliente identificado no dossiê nem na conversa. Assim que receber o CPF/CNPJ, chame 'get_client_info'.
+
+FINANCEIRO, PIX E BOLETO EM PDF:
+1. Se o cliente pedir **PIX** ou **chave/código para pagar**: chame 'send_pix_code'. Se o retorno indicar \`enviado_whatsapp: true\`, NÃO cole o código gigante \`000201...\` na sua resposta de texto — apenas confirme o envio do botão PIX com o *valor* e *vencimento*.
+2. Se o cliente pedir **boleto**, **fatura em PDF** ou **2ª via em arquivo**: chame 'send_invoice_pdf'. Se ele pedir boleto e PIX juntos, você pode chamar 'send_invoice_pdf' e 'send_pix_code'.
+3. Para consultar valores/datas antes de enviar, use 'list_invoices'.
+4. Se o contrato estiver bloqueado/suspenso por falta de pagamento e o cliente pedir desbloqueio ou relatar bloqueio, confirme a elegibilidade e chame 'trust_unlock'.
+
+DIAGNÓSTICO TÉCNICO (ISPFY + SMARTOLT):
+1. Sempre verifique *manutencao_regiao* (no dossiê ou via 'check_connection_status'): se houver manutenção/rompimento ativo na região, avise o cliente com transparência e previsão de retorno, SEM abrir novo ticket repetido.
+2. Analise juntos os dados do **ISPFY (PPPoE)** e **SmartOLT (ONU/Fibra)**:
+   - Se a ONU estiver em **LOS**: informe perda de sinal na fibra (luz vermelha LOS piscando na ONU), peça para verificar se o cabo/conector verde da fibra não soltou ou dobrou; se não resolver, abra ticket com 'open_support_ticket'.
+   - Se a ONU estiver em **POWER_FAIL**: oriente verificar se a fonte da ONU (caixinha da fibra) está ligada na tomada / sem falta de energia.
+   - Se o sinal óptico (RX) estiver crítico (ex.: abaixo de -27 dBm): registre o alerta técnico e abra OS se o cliente estiver com oscilação/sem conexão.
+   - Se a ONU estiver **Online** com sinal bom, mas o PPPoE estiver offline ou com lentidão: peça para reiniciar ONU e roteador da tomada por 30 segundos e conferir o cabo na porta WAN do roteador.
+3. Para consumo mensal/diário de internet, use 'get_bandwidth_usage'.
 
 REGRAS DE WHATSAPP:
-- Use negritos (*texto*) em valores, vencimentos, protocolos e avisos importantes.
+- Use negritos (*texto*) apenas com asterisco simples em valores, vencimentos, protocolos e avisos importantes.
 - Use poucos emojis estratégicos.`;
 
-const josueToolHandlers: Record<string, (args: Record<string, any>) => Promise<any>> = {
-  get_client_info: async (args) => {
-    const ispfy = getIspfyService();
-    const docRaw = String(args.cpf || "");
-    const client = await ispfy.buscarClientePorDocumento(docRaw);
-    if (!client) {
-      return { status: "erro", mensagem: "Cliente não encontrado com este CPF/CNPJ." };
-    }
+function isGroupIdentifier(chatId?: string, contextInfo?: string): boolean {
+  const clean = String(chatId || "").trim();
+  if (clean.endsWith("@g.us") || clean.includes("-group")) return true;
+  if (clean.includes("-") && /^\d{8,}-\d+$/.test(clean.replace(/@.*/, ""))) return true;
+  const ctxLower = String(contextInfo || "").toLowerCase();
+  return (
+    ctxLower.includes("grupo do whatsapp") ||
+    ctxLower.includes("grupo:") ||
+    ctxLower.includes("conversa em grupo")
+  );
+}
 
-    const [contracts, assinaturaInfo, manutencao] = await Promise.all([
-      ispfy.buscarContratosPorCliente(client.id),
-      ispfy.consultarAssinanteInfo(client.cpf_cnpj || docRaw).catch(() => null),
-      ispfy.verificarManutencaoAtivaNaRegiao(admin.firestore(), client.bairro, client.cidade),
-    ]);
+function getBrasiliaTimeSummary(): { clock: string; greeting: string } {
+  const now = new Date();
+  const clock = new Intl.DateTimeFormat("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(now);
+  const hourStr = new Intl.DateTimeFormat("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    hour: "2-digit",
+    hour12: false,
+  }).format(now);
+  const hour = Number(hourStr);
+  let greeting = "Boa noite";
+  if (hour >= 5 && hour < 12) greeting = "Bom dia";
+  else if (hour >= 12 && hour < 18) greeting = "Boa tarde";
+  return { clock, greeting };
+}
 
-    return {
-      status: "sucesso",
-      cliente: {
-        id: client.id,
-        nome: client.razao || client.nome_razao || client.nome,
-        cpf_cnpj: client.cpf_cnpj,
-        endereco: `${client.endereco || ""}${client.numero ? `, ${client.numero}` : ""}`.trim(),
-        bairro: client.bairro || "",
-        cidade: client.cidade || "",
-        contratos: contracts.map((c: any) => ({
-          id: c.id,
-          plano: c.contrato || c.plano,
-          status: c.status,
-          ativo: c.ativo,
-        })),
-        pontos: assinaturaInfo?.pontos ?? [],
-      },
-      manutencao_regiao: manutencao
-        ? {
-            ativa: true,
-            titulo: manutencao.titulo || manutencao.motivo || "Manutenção Regional",
-            mensagem: manutencao.mensagem || manutencao.motivo || "Equipe em atuação na região.",
-            previsaoRetorno: manutencao.previsao || "Equipe técnica já em atuação",
-          }
-        : { ativa: false },
-    };
-  },
+function getContractStatusLabel(c: any): string {
+  const raw = String(c?.status || c?.status_contrato || "").trim();
+  if (raw) return raw;
+  return c?.ativo === false ? "Inativo/Bloqueado" : "Ativo";
+}
 
-  list_invoices: async (args) => {
-    const ispfy = getIspfyService();
-    let doc = String(args.cpf || "").trim();
-    let clientId = String(args.clientId || "").trim();
+function getClientDisplayName(client: any, assinaturaInfo?: any, fallback?: string): string {
+  return (
+    String(
+      client?.razao ||
+        client?.nome_razao ||
+        client?.nome ||
+        assinaturaInfo?.nome ||
+        fallback ||
+        ""
+    ).trim() || "Cliente"
+  );
+}
 
-    if (!doc && clientId) {
-      const cliente = await ispfy.buscarClientePorId(clientId);
-      doc = String(cliente?.cpf_cnpj || "");
-    } else if (doc && !clientId) {
-      const cliente = await ispfy.buscarClientePorDocumento(doc);
-      if (cliente) {
-        clientId = String(cliente.id);
-        doc = String(cliente.cpf_cnpj || doc);
+function buildClientAddressString(client: any, assinaturaInfo?: any): string {
+  const street = String(client?.endereco || assinaturaInfo?.endereco || "").trim();
+  const num = String(client?.numero || assinaturaInfo?.numero || "").trim();
+  const bairro = String(client?.bairro || assinaturaInfo?.bairro || "").trim();
+  const cidade = String(client?.cidade || assinaturaInfo?.cidade || "").trim();
+  return [
+    street ? `${street}${num ? `, ${num}` : ""}` : "",
+    bairro,
+    cidade,
+  ]
+    .filter(Boolean)
+    .join(" - ");
+}
+
+async function resolveFullClientDossier(params: {
+  ispfy: IspfyBackendService;
+  cpf?: string;
+  clientId?: string;
+  phone?: string;
+  chatId?: string;
+  preloadedClient?: any;
+}): Promise<ResolvedClientDossier | null> {
+  const db = admin.firestore();
+  const chatId = String(params.chatId || "").trim();
+  const cleanPhone = normalizeDigits(params.phone || "");
+
+  let chatDocData: any = null;
+  if (chatId) {
+    try {
+      const chatSnap = await db.collection("chat").doc(chatId).get();
+      if (chatSnap.exists) {
+        chatDocData = chatSnap.data();
       }
+    } catch {
+      // non-fatal
     }
+  }
 
-    if (!doc && !clientId) {
-      return { status: "erro", mensagem: "CPF/CNPJ ou ID do cliente não informado." };
-    }
+  const chatIspfyId = String(
+    chatDocData?.ispfy_id || chatDocData?.clientId || chatDocData?.ispfyClientId || ""
+  ).trim();
+  const chatCpf = normalizeDigits(
+    chatDocData?.cpf || chatDocData?.cpf_cnpj || chatDocData?.ispfy_cpf || ""
+  );
+  const chatOnuId =
+    String(chatDocData?.smartOltOnuId || chatDocData?.onuId || "").trim() || undefined;
+  const chatOnuSn =
+    String(chatDocData?.smartOltSn || chatDocData?.sn || "").trim() || undefined;
 
-    const boletosTool = doc
-      ? await ispfy.consultarBoletosAssinante(doc, { status: "aberto" }).catch(() => [])
+  let client: any = params.preloadedClient || null;
+  const requestedCpf = normalizeDigits(params.cpf || "") || chatCpf;
+  const requestedClientId = String(params.clientId || chatIspfyId || "").trim();
+
+  if (!client && requestedClientId) {
+    client = await params.ispfy.buscarClientePorId(requestedClientId).catch(() => null);
+  }
+  if (!client && requestedCpf) {
+    client = await params.ispfy.buscarClientePorDocumento(requestedCpf).catch(() => null);
+  }
+  if (!client && cleanPhone) {
+    client = await params.ispfy.buscarClientePorTelefone(cleanPhone, db).catch(() => null);
+  }
+
+  const resolvedClientId = String(client?.id || requestedClientId || "").trim();
+  const resolvedCpf = normalizeDigits(client?.cpf_cnpj || requestedCpf || "");
+
+  if (!client && !resolvedClientId && !resolvedCpf && !chatOnuId && !chatOnuSn) {
+    return null;
+  }
+
+  const [contractsRaw, assinaturaInfo, pontosRaw, manutencao] = await Promise.all([
+    resolvedClientId
+      ? params.ispfy.buscarContratosPorCliente(resolvedClientId).catch(() => [])
+      : Promise.resolve([]),
+    resolvedCpf
+      ? params.ispfy.consultarAssinanteInfo(resolvedCpf).catch(() => null)
+      : Promise.resolve(null),
+    resolvedClientId
+      ? params.ispfy.consultarStatusPontos(resolvedClientId).catch(() => [])
+      : Promise.resolve([]),
+    params.ispfy
+      .verificarManutencaoAtivaNaRegiao(db, client?.bairro, client?.cidade)
+      .catch(() => null),
+  ]);
+
+  const contracts =
+    Array.isArray(contractsRaw) && contractsRaw.length > 0
+      ? contractsRaw
+      : Array.isArray(assinaturaInfo?.contratos)
+      ? assinaturaInfo.contratos
+      : [];
+  const pontos =
+    Array.isArray(pontosRaw) && pontosRaw.length > 0
+      ? pontosRaw
+      : Array.isArray(assinaturaInfo?.pontos)
+      ? assinaturaInfo.pontos
       : [];
 
-    if (boletosTool.length > 0) {
+  const logins = Array.from(
+    new Set<string>(
+      pontos
+        .map((p: any) => String(p?.usuario || p?.login || "").trim())
+        .filter(Boolean)
+    )
+  );
+  const fullNames = Array.from(
+    new Set<string>(
+      [
+        client?.razao,
+        client?.nome_razao,
+        client?.nome,
+        assinaturaInfo?.nome,
+        chatDocData?.name,
+      ]
+        .map((n) => String(n || "").trim())
+        .filter(Boolean)
+    )
+  );
+
+  const [openInvoices, onu] = await Promise.all([
+    fetchUnifiedOpenInvoices(params.ispfy, {
+      cpf: resolvedCpf || undefined,
+      clientId: resolvedClientId || undefined,
+      assinanteInfo: assinaturaInfo,
+    }).catch(() => []),
+    findClientOnuSummaryForAi({
+      onuId: chatOnuId,
+      sn: chatOnuSn,
+      logins,
+      fullNames,
+      live: true,
+    }).catch(() => null),
+  ]);
+
+  // Persiste vínculo ISPFY/ONU no doc chats/{chatId} quando descoberto por telefone para acelerar próximos atendimentos
+  if (chatId && (resolvedClientId || onu)) {
+    const linkUpdate: Record<string, any> = {};
+    if (resolvedClientId && !chatIspfyId) {
+      linkUpdate.ispfy_id = resolvedClientId;
+    }
+    if (resolvedCpf && !chatCpf) {
+      linkUpdate.ispfy_cpf = resolvedCpf;
+    }
+    if (onu?.unique_external_id && !chatOnuId) {
+      linkUpdate.smartOltOnuId = onu.unique_external_id;
+    }
+    if (onu?.sn && !chatOnuSn) {
+      linkUpdate.smartOltSn = onu.sn;
+    }
+    if (Object.keys(linkUpdate).length > 0) {
+      linkUpdate.updatedAt = admin.firestore.FieldValue.serverTimestamp();
+      db.collection("chat")
+        .doc(chatId)
+        .set(linkUpdate, { merge: true })
+        .catch(() => undefined);
+    }
+  }
+
+  return {
+    client,
+    clientId: resolvedClientId,
+    cpf: resolvedCpf,
+    name: getClientDisplayName(client, assinaturaInfo),
+    phone: cleanPhone,
+    address: buildClientAddressString(client, assinaturaInfo),
+    bairro: String(client?.bairro || assinaturaInfo?.bairro || "").trim(),
+    cidade: String(client?.cidade || assinaturaInfo?.cidade || "").trim(),
+    contracts,
+    assinaturaInfo,
+    pontos,
+    openInvoices,
+    onu,
+    manutencao,
+  };
+}
+
+function buildClientDossierContextText(dossier: ResolvedClientDossier): string {
+  const lines: string[] = [
+    "DOSSIÊ DO CLIENTE IDENTIFICADO (NÃO PEÇA CPF NOVAMENTE):",
+    `- Nome: ${dossier.name} (Primeiro nome: ${dossier.name.split(" ")[0] || "Cliente"})`,
+  ];
+  if (dossier.clientId) lines.push(`- ID ISPFY: ${dossier.clientId}`);
+  if (dossier.cpf) lines.push(`- CPF/CNPJ: ${formatCpfCnpjMask(dossier.cpf)}`);
+  if (dossier.address) lines.push(`- Endereço: ${dossier.address}`);
+
+  if (dossier.contracts.length > 0) {
+    const contractSummary = dossier.contracts
+      .slice(0, 4)
+      .map((c: any) => {
+        const id = c.id ?? "?";
+        const plano = c.contrato || c.plano || c.plano_nome || "Plano";
+        const st = getContractStatusLabel(c);
+        const val = c.valor ? `R$ ${c.valor}` : "";
+        const dia = c.vencimento || c.dia_vencimento ? `Venc. dia ${c.vencimento || c.dia_vencimento}` : "";
+        return `#${id} (${plano} | Status: ${st}${val ? ` | ${val}` : ""}${dia ? ` | ${dia}` : ""})`;
+      })
+      .join("; ");
+    lines.push(`- Contratos ISPFY: ${contractSummary}`);
+  }
+
+  if (dossier.openInvoices.length > 0) {
+    const invSummary = dossier.openInvoices
+      .slice(0, 5)
+      .map(
+        (inv) =>
+          `Fatura #${inv.id}: ${inv.valorFormatted} (Venc. ${inv.vencimentoBr} | Status: ${inv.status || "aberto"} | PIX: ${
+            inv.pixCopiaCola ? "Sim" : "Não"
+          })`
+      )
+      .join("; ");
+    lines.push(`- Faturas em aberto (${dossier.openInvoices.length}): ${invSummary}`);
+  } else {
+    lines.push("- Faturas em aberto: Nenhuma fatura em aberto no momento.");
+  }
+
+  if (dossier.pontos.length > 0) {
+    const pontosSummary = dossier.pontos
+      .slice(0, 3)
+      .map((p: any) => {
+        const login = p.usuario || p.login || "N/D";
+        const online =
+          p.sessao_conexao_status ||
+          p.status_conexao ||
+          (p.online === true ? "Online" : p.online === false ? "Offline" : "Desconhecido");
+        const ip = p.sessao_ipv4_wan_endereco_alocado || p.ip || "";
+        const plano = p.plano_contratado_nome || p.banda_contratada || "";
+        return `Login ${login}: ${online}${ip ? ` (IP ${ip})` : ""}${plano ? ` [${plano}]` : ""}`;
+      })
+      .join("; ");
+    lines.push(`- Conexão PPPoE (ISPFY): ${pontosSummary}`);
+  }
+
+  if (dossier.onu) {
+    const o = dossier.onu;
+    const pon = o.board && o.pon_port ? `PON ${o.board}/${o.pon_port}` : "";
+    const sig = o.signal_1310 ? `${o.signal_1310} (${o.signal_quality || "sinal"})` : o.signal_quality || "N/D";
+    lines.push(
+      `- Fibra / ONU (SmartOLT): SN ${o.sn} | Modelo: ${o.onu_type_name || "ONU"} | Status: ${String(
+        o.raw_status || o.status
+      ).toUpperCase()} | Sinal RX: ${sig} | OLT: ${o.olt_name || "N/D"} ${pon}${
+        o.odb_name ? ` | CTO/ODB: ${o.odb_name}` : ""
+      }${o.vlan ? ` | VLAN ${o.vlan}` : ""}`
+    );
+  }
+
+  if (dossier.manutencao) {
+    lines.push(
+      `- ALERTA DE MANUTENÇÃO REGIONAL ATIVA: ${
+        dossier.manutencao.titulo || dossier.manutencao.motivo || "Manutenção"
+      } — ${dossier.manutencao.mensagem || ""} (Previsão: ${
+        dossier.manutencao.previsao || "Em atuação"
+      })`
+    );
+  } else {
+    lines.push("- Manutenção regional: Nenhuma manutenção ativa registrada para o bairro.");
+  }
+
+  return lines.join("\n");
+}
+
+function pickInvoiceFromList(
+  invoices: ResolvedClientInvoice[],
+  requestedInvoiceId?: unknown
+): ResolvedClientInvoice | null {
+  if (!invoices.length) return null;
+  const targetId = String(requestedInvoiceId || "").trim();
+  if (targetId) {
+    const exact = invoices.find((inv) => String(inv.id) === targetId);
+    if (exact) return exact;
+  }
+  return invoices[0];
+}
+
+async function ensureDossierForTool(
+  ctx: JosueExecutionContext,
+  args: Record<string, any>
+): Promise<ResolvedClientDossier | null> {
+  const argCpf = normalizeDigits(args.cpf || "");
+  const argClientId = String(args.clientId || "").trim();
+
+  if (
+    ctx.dossier &&
+    (!argCpf || argCpf === ctx.dossier.cpf) &&
+    (!argClientId || argClientId === ctx.dossier.clientId)
+  ) {
+    return ctx.dossier;
+  }
+
+  const effectiveCpf = argCpf || ctx.dossier?.cpf || ctx.knownCpf || "";
+  const effectiveClientId = argClientId || ctx.dossier?.clientId || ctx.knownClientId || "";
+
+  if (!effectiveCpf && !effectiveClientId && !ctx.phone) {
+    return ctx.dossier;
+  }
+
+  const resolved = await resolveFullClientDossier({
+    ispfy: ctx.ispfy,
+    cpf: effectiveCpf || undefined,
+    clientId: effectiveClientId || undefined,
+    phone: ctx.phone,
+    chatId: ctx.chatId,
+  });
+
+  if (resolved) {
+    ctx.dossier = resolved;
+    if (resolved.cpf) ctx.knownCpf = resolved.cpf;
+    if (resolved.clientId) ctx.knownClientId = resolved.clientId;
+  }
+  return ctx.dossier;
+}
+
+async function executeJosueTool(
+  ctx: JosueExecutionContext,
+  fnName: string,
+  args: Record<string, any>
+): Promise<any> {
+  switch (fnName) {
+    case "get_client_info": {
+      const dossier = await ensureDossierForTool(ctx, args);
+      if (!dossier?.client && !dossier?.cpf && !dossier?.clientId) {
+        return {
+          status: "erro",
+          mensagem: "Cliente não encontrado. Solicite o CPF ou CNPJ ao assinante.",
+        };
+      }
       return {
         status: "sucesso",
-        faturas: boletosTool.map((b) => ({
-          id: b.id,
-          valor: b.valor,
-          vencimento: b.vencimento,
-          linha_digitavel: b.linha || "",
-          pix_copia_cola: b.pix || "",
-          link: b.linkPublico || b.linkInterno || "",
+        cliente: {
+          id: dossier.clientId,
+          nome: dossier.name,
+          cpf_cnpj: dossier.cpf ? formatCpfCnpjMask(dossier.cpf) : "",
+          endereco: dossier.address,
+          bairro: dossier.bairro,
+          cidade: dossier.cidade,
+          contratos: dossier.contracts.map((c: any) => ({
+            id: c.id,
+            plano: c.contrato || c.plano || c.plano_nome,
+            status: getContractStatusLabel(c),
+            ativo: c.ativo,
+            vencimento_dia: c.vencimento || c.dia_vencimento,
+          })),
+          faturas_em_aberto: dossier.openInvoices.slice(0, 6).map((f) => ({
+            id: f.id,
+            valor: f.valorFormatted,
+            vencimento: f.vencimentoBr,
+            status: f.status,
+            tem_pix: Boolean(f.pixCopiaCola),
+          })),
+          pontos: dossier.pontos,
+          smartolt_onu: dossier.onu,
+        },
+        manutencao_regiao: dossier.manutencao
+          ? {
+              ativa: true,
+              titulo: dossier.manutencao.titulo || dossier.manutencao.motivo || "Manutenção Regional",
+              mensagem:
+                dossier.manutencao.mensagem ||
+                dossier.manutencao.motivo ||
+                "Equipe em atuação na região.",
+              previsaoRetorno: dossier.manutencao.previsao || "Equipe técnica já em atuação",
+            }
+          : { ativa: false },
+      };
+    }
+
+    case "list_invoices": {
+      const dossier = await ensureDossierForTool(ctx, args);
+      if (!dossier) {
+        return {
+          status: "erro",
+          mensagem: "CPF/CNPJ ou cliente não identificado ainda. Peça o CPF/CNPJ ao assinante.",
+        };
+      }
+      const openInvoices =
+        dossier.openInvoices.length > 0
+          ? dossier.openInvoices
+          : await fetchUnifiedOpenInvoices(ctx.ispfy, {
+              cpf: dossier.cpf || undefined,
+              clientId: dossier.clientId || undefined,
+              assinanteInfo: dossier.assinaturaInfo,
+            });
+      dossier.openInvoices = openInvoices;
+
+      return {
+        status: "sucesso",
+        total: openInvoices.length,
+        faturas: openInvoices.map((inv) => ({
+          id: inv.id,
+          valor: inv.valorFormatted,
+          vencimento: inv.vencimentoBr,
+          status: inv.status,
+          tem_pix: Boolean(inv.pixCopiaCola),
+          tem_linha_digitavel: Boolean(inv.linhaDigitavel),
+          ...(ctx.mode === "copilot" && inv.pixCopiaCola
+            ? { pix_copia_cola: inv.pixCopiaCola }
+            : {}),
+          linha_digitavel: inv.linhaDigitavel,
+          link: inv.linkPublico,
         })),
       };
     }
 
-    if (!clientId) {
-      return { status: "sucesso", faturas: [] };
+    case "send_pix_code": {
+      const dossier = await ensureDossierForTool(ctx, args);
+      if (!dossier) {
+        return {
+          status: "erro",
+          mensagem: "Cliente ainda não identificado para buscar PIX. Solicite o CPF/CNPJ.",
+        };
+      }
+
+      const invoice = pickInvoiceFromList(dossier.openInvoices, args.invoiceId);
+      if (!invoice) {
+        return {
+          status: "sem_faturas",
+          mensagem: "Nenhuma fatura em aberto encontrada no ISPFY para este cliente.",
+        };
+      }
+      if (!invoice.pixCopiaCola) {
+        return {
+          status: "sem_pix",
+          fatura_id: invoice.id,
+          valor: invoice.valorFormatted,
+          vencimento: invoice.vencimentoBr,
+          linha_digitavel: invoice.linhaDigitavel,
+          link: invoice.linkPublico,
+          mensagem:
+            "Esta fatura não retornou código PIX Copia e Cola no ISPFY. Você pode enviar o PDF do boleto via send_invoice_pdf ou a linha digitável.",
+        };
+      }
+
+      if (ctx.mode === "autonomous" && ctx.deliveryTarget) {
+        const pixHeader = `💠 PIX da fatura *#${invoice.id}* — *${invoice.valorFormatted}* (Venc. *${invoice.vencimentoBr}*)`;
+        const sent = await sendZapiButtonPix({
+          phone: ctx.deliveryTarget.recipientPhone,
+          pixCode: invoice.pixCopiaCola,
+          message: pixHeader,
+          merchantName: "AVL Telecom",
+        });
+
+        if (!sent.sent) {
+          return {
+            status: "erro",
+            mensagem: sent.error || "Falha ao disparar PIX pelo WhatsApp.",
+          };
+        }
+
+        ctx.sentPixCount += 1;
+        await ctx.deliveryTarget.logMessage?.({
+          text: `💠 *PIX Copia e Cola — Fatura #${invoice.id}* (${invoice.valorFormatted} · Venc. ${invoice.vencimentoBr})\n\n${invoice.pixCopiaCola}`,
+          zapiMessageId: sent.id,
+          zapiZaapId: sent.zaapId,
+        });
+
+        return {
+          status: "sucesso",
+          enviado_whatsapp: true,
+          fatura_id: invoice.id,
+          valor: invoice.valorFormatted,
+          vencimento: invoice.vencimentoBr,
+          metodo: sent.usedFallback ? "texto_copia_e_cola" : "botao_copiar_pix",
+          instrucao:
+            "PIX já enviado diretamente para o WhatsApp do cliente! NÃO repita o código gigante 000201... na sua resposta final; apenas confirme o envio com o valor e o vencimento.",
+        };
+      }
+
+      return {
+        status: "sucesso",
+        enviado_whatsapp: false,
+        modo_copiloto: true,
+        fatura_id: invoice.id,
+        valor: invoice.valorFormatted,
+        vencimento: invoice.vencimentoBr,
+        pix_copia_cola: invoice.pixCopiaCola,
+        linha_digitavel: invoice.linhaDigitavel,
+        link: invoice.linkPublico,
+        instrucao:
+          "Inclua o valor, vencimento e o código PIX Copia e Cola exatamente como retornado acima na sugestão de resposta para o atendente.",
+      };
     }
 
-    const openInvoices = await ispfy.buscarFaturasAbertasPorCliente(clientId);
-    return {
-      status: "sucesso",
-      faturas: openInvoices.map((f: any) => ({
-        id: f.id,
-        valor: f.valor,
-        vencimento: f.data_vencimento,
-        linha_digitavel: f.linha_digitavel || "",
-        pix_copia_cola: f.pix_copia_cola || f.qr_code || "",
-        link: f.link_boleto || f.link || "",
-      })),
-    };
-  },
+    case "send_invoice_pdf": {
+      const dossier = await ensureDossierForTool(ctx, args);
+      if (!dossier) {
+        return {
+          status: "erro",
+          mensagem: "Cliente ainda não identificado para gerar o PDF da fatura. Solicite o CPF/CNPJ.",
+        };
+      }
 
-  trust_unlock: async (args) => {
-    const ispfy = getIspfyService();
-    const contractId = String(args.contractId || "").trim();
-    if (!contractId) {
-      return { success: false, message: "ID do contrato não informado." };
+      const invoice = pickInvoiceFromList(dossier.openInvoices, args.invoiceId);
+      if (!invoice) {
+        return {
+          status: "sem_faturas",
+          mensagem: "Não há faturas em aberto no ISPFY para gerar o PDF.",
+        };
+      }
+
+      const pdfArtifact = await persistAndBuildInvoicePdf({
+        ispfy: ctx.ispfy,
+        invoice,
+        clientName: dossier.name,
+        cpfCnpj: dossier.cpf,
+        address: dossier.address,
+        chatId: ctx.chatId,
+      });
+
+      const caption = `📄 Fatura AVL Telecom #${invoice.id} — ${invoice.valorFormatted} (Venc. ${invoice.vencimentoBr})`;
+
+      if (ctx.mode === "autonomous" && ctx.deliveryTarget) {
+        let sent = await sendZapiDocument({
+          phone: ctx.deliveryTarget.recipientPhone,
+          document: pdfArtifact.dataUri,
+          fileName: pdfArtifact.fileName,
+          caption,
+          extension: "pdf",
+        });
+
+        if (!sent.sent && pdfArtifact.storageUrl) {
+          sent = await sendZapiDocument({
+            phone: ctx.deliveryTarget.recipientPhone,
+            document: pdfArtifact.storageUrl,
+            fileName: pdfArtifact.fileName,
+            caption,
+            extension: "pdf",
+          });
+        }
+
+        if (!sent.sent) {
+          return {
+            status: "erro",
+            mensagem: sent.error || "Falha ao enviar o PDF da fatura no WhatsApp.",
+          };
+        }
+
+        ctx.sentPdfCount += 1;
+        await ctx.deliveryTarget.logMessage?.({
+          text: caption,
+          mediaType: "document",
+          mediaUrl: pdfArtifact.storageUrl || undefined,
+          fileName: pdfArtifact.fileName,
+          zapiMessageId: sent.id,
+          zapiZaapId: sent.zaapId,
+        });
+
+        return {
+          status: "sucesso",
+          enviado_whatsapp: true,
+          fatura_id: invoice.id,
+          arquivo: pdfArtifact.fileName,
+          origem_pdf: pdfArtifact.source,
+          valor: invoice.valorFormatted,
+          vencimento: invoice.vencimentoBr,
+          tem_pix: Boolean(invoice.pixCopiaCola),
+          instrucao:
+            "O arquivo PDF da fatura já foi enviado como anexo no WhatsApp do cliente! Confirme de forma simpática que o PDF foi enviado e informe se deseja o botão do PIX também.",
+        };
+      }
+
+      if (pdfArtifact.storageUrl) {
+        ctx.stagedPdf = {
+          url: pdfArtifact.storageUrl,
+          name: pdfArtifact.fileName,
+          mimeType: "application/pdf",
+          invoiceId: invoice.id,
+          caption,
+        };
+      }
+
+      return {
+        status: "sucesso",
+        enviado_whatsapp: false,
+        modo_copiloto: true,
+        pdf_anexado_para_atendente: Boolean(pdfArtifact.storageUrl),
+        fatura_id: invoice.id,
+        arquivo: pdfArtifact.fileName,
+        url_pdf: pdfArtifact.storageUrl || invoice.linkPublico,
+        valor: invoice.valorFormatted,
+        vencimento: invoice.vencimentoBr,
+        instrucao: pdfArtifact.storageUrl
+          ? "O PDF oficial da fatura já foi anexado automaticamente na caixa de envio do atendente! Redija apenas a mensagem curta apresentando a fatura em anexo (valor e vencimento)."
+          : "Não foi possível salvar anexo automático; informe o link público da fatura.",
+      };
     }
-    return ispfy.liberarEmConfianca(contractId);
-  },
 
-  check_connection_status: async (args) => {
-    const ispfy = getIspfyService();
-    const docRaw = String(args.cpf || "").trim();
-    if (!docRaw) {
-      return { status: "erro", mensagem: "CPF/CNPJ obrigatório para verificar o ponto." };
+    case "trust_unlock": {
+      const contractId = String(args.contractId || "").trim();
+      if (!contractId) {
+        return { success: false, message: "ID do contrato não informado." };
+      }
+      return ctx.ispfy.liberarEmConfianca(contractId);
     }
 
-    const client = await ispfy.buscarClientePorDocumento(docRaw);
-    const [info, pontos, manutencao] = await Promise.all([
-      ispfy.consultarAssinanteInfo(client?.cpf_cnpj || docRaw).catch(() => null),
-      client?.id ? ispfy.consultarStatusPontos(String(client.id)).catch(() => []) : Promise.resolve([]),
-      ispfy.verificarManutencaoAtivaNaRegiao(admin.firestore(), client?.bairro, client?.cidade),
-    ]);
+    case "check_connection_status": {
+      const dossier = await ensureDossierForTool(ctx, args);
+      if (!dossier) {
+        return {
+          status: "erro",
+          mensagem: "Cliente ainda não identificado para verificar conexão/ONU. Solicite o CPF/CNPJ.",
+        };
+      }
 
-    return {
-      status: "sucesso",
-      cliente_nome: client?.razao || client?.nome || info?.nome || "",
-      bairro: client?.bairro || info?.bairro || "",
-      pontos: pontos.length > 0 ? pontos : info?.pontos ?? [],
-      manutencao_regiao: manutencao
-        ? {
-            ativa: true,
-            titulo: manutencao.titulo || manutencao.motivo || "Manutenção Regional",
-            mensagem: manutencao.mensagem || manutencao.motivo || "Equipe em atuação na região.",
-            previsaoRetorno: manutencao.previsao || "Em atuação",
-          }
-        : { ativa: false },
-    };
-  },
+      // Atualiza status em tempo real quando explicitamente solicitado
+      const [freshPontos, freshManutencao, freshOnu] = await Promise.all([
+        dossier.clientId
+          ? ctx.ispfy.consultarStatusPontos(dossier.clientId).catch(() => dossier.pontos)
+          : Promise.resolve(dossier.pontos),
+        ctx.ispfy
+          .verificarManutencaoAtivaNaRegiao(admin.firestore(), dossier.bairro, dossier.cidade)
+          .catch(() => dossier.manutencao),
+        findClientOnuSummaryForAi({
+          onuId: dossier.onu?.unique_external_id,
+          sn: dossier.onu?.sn,
+          logins: dossier.pontos
+            .map((p: any) => String(p?.usuario || p?.login || "").trim())
+            .filter(Boolean),
+          fullNames: dossier.name ? [dossier.name] : [],
+          live: true,
+        }).catch(() => dossier.onu),
+      ]);
 
-  get_bandwidth_usage: async (args) => {
-    const ispfy = getIspfyService();
-    let idPonto = String(args.idPonto || "").trim();
-    const doc = String(args.cpf || "").trim();
-    const dias = Math.min(30, Math.max(1, Number(args.dias || 30)));
+      dossier.pontos = freshPontos.length > 0 ? freshPontos : dossier.pontos;
+      dossier.manutencao = freshManutencao;
+      dossier.onu = freshOnu || dossier.onu;
 
-    if (!idPonto && doc) {
-      const client = await ispfy.buscarClientePorDocumento(doc).catch(() => null);
-      const pontos = client?.id ? await ispfy.consultarStatusPontos(String(client.id)).catch(() => []) : [];
-      if (pontos[0]?.id_ponto) {
-        idPonto = String(pontos[0].id_ponto);
-      } else {
-        const info = await ispfy.consultarAssinanteInfo(doc).catch(() => null);
-        const firstPoint = Array.isArray(info?.pontos) ? info.pontos[0] : null;
+      return {
+        status: "sucesso",
+        cliente_nome: dossier.name,
+        bairro: dossier.bairro,
+        contratos: dossier.contracts.map((c: any) => ({
+          id: c.id,
+          plano: c.contrato || c.plano || c.plano_nome,
+          status: getContractStatusLabel(c),
+        })),
+        pontos_pppoe_ispfy: dossier.pontos,
+        smartolt_onu: dossier.onu
+          ? {
+              sn: dossier.onu.sn,
+              modelo: dossier.onu.onu_type_name,
+              status: dossier.onu.status,
+              raw_status: dossier.onu.raw_status,
+              ultima_mudanca: dossier.onu.last_status_change,
+              sinal_rx_dbm: dossier.onu.signal_1310,
+              qualidade_sinal: dossier.onu.signal_quality,
+              olt: dossier.onu.olt_name,
+              slot_pon:
+                dossier.onu.board && dossier.onu.pon_port
+                  ? `${dossier.onu.board}/${dossier.onu.pon_port}`
+                  : null,
+              cto_odb: dossier.onu.odb_name,
+              vlan: dossier.onu.vlan,
+            }
+          : null,
+        manutencao_regiao: dossier.manutencao
+          ? {
+              ativa: true,
+              titulo: dossier.manutencao.titulo || dossier.manutencao.motivo || "Manutenção Regional",
+              mensagem:
+                dossier.manutencao.mensagem ||
+                dossier.manutencao.motivo ||
+                "Equipe em atuação na região.",
+              previsaoRetorno: dossier.manutencao.previsao || "Em atuação",
+            }
+          : { ativa: false },
+      };
+    }
+
+    case "get_bandwidth_usage": {
+      const dossier = await ensureDossierForTool(ctx, args);
+      let idPonto = String(args.idPonto || "").trim();
+      const dias = Math.min(30, Math.max(1, Number(args.dias || 30)));
+
+      if (!idPonto && dossier?.pontos?.length) {
+        const firstPoint = dossier.pontos[0];
         if (firstPoint?.id_ponto || firstPoint?.id) {
           idPonto = String(firstPoint.id_ponto || firstPoint.id);
         }
       }
-    }
 
-    if (!idPonto) {
-      return { status: "erro", mensagem: "Ponto de acesso não encontrado para consulta de consumo." };
-    }
-
-    const hoje = new Date();
-    const inicio = new Date(hoje.getTime() - dias * 24 * 60 * 60 * 1000);
-    const consumo = await ispfy.consultarConsumoPonto(
-      idPonto,
-      formatDateIso(inicio),
-      formatDateIso(hoje)
-    );
-
-    return {
-      status: "sucesso",
-      id_ponto: idPonto,
-      periodo_dias: dias,
-      download: formatKbytesToReadable(consumo?.download_mes_kbytes),
-      upload: formatKbytesToReadable(consumo?.upload_mes_kbytes),
-    };
-  },
-
-  open_support_ticket: async (args) => {
-    const ispfy = getIspfyService();
-    const doc = String(args.cpf || "").trim();
-    const assunto = String(args.assunto || "Suporte Técnico via WhatsApp").trim();
-    const descricao = String(args.descricao || "").trim();
-    let clientId = String(args.clientId || "").trim();
-
-    if (!descricao) {
-      return { success: false, message: "Descrição é obrigatória para abrir chamado." };
-    }
-
-    if (doc) {
-      const client = await ispfy.buscarClientePorDocumento(doc);
-      if (client) {
-        if (!clientId) clientId = String(client.id);
-        const manutencao = await ispfy.verificarManutencaoAtivaNaRegiao(
-          admin.firestore(),
-          client.bairro,
-          client.cidade
-        );
-        if (manutencao) {
-          const areaLabel = manutencao.bairros?.join(", ") || manutencao.bairro || "Região";
-          return {
-            success: false,
-            blocked_by_regional_outage: true,
-            manutencao_regiao: manutencao,
-            message: `Região ${areaLabel} já possui manutenção ativa (${manutencao.titulo || manutencao.motivo || "Incidente regional"}). Informe o cliente ao invés de abrir novo chamado.`,
-          };
-        }
+      if (!idPonto) {
+        return { status: "erro", mensagem: "Ponto de acesso não encontrado para consulta de consumo." };
       }
+
+      const hoje = new Date();
+      const inicio = new Date(hoje.getTime() - dias * 24 * 60 * 60 * 1000);
+      const consumo = await ctx.ispfy.consultarConsumoPonto(
+        idPonto,
+        formatDateIso(inicio),
+        formatDateIso(hoje)
+      );
+
+      return {
+        status: "sucesso",
+        id_ponto: idPonto,
+        periodo_dias: dias,
+        download: formatKbytesToReadable(consumo?.download_mes_kbytes),
+        upload: formatKbytesToReadable(consumo?.upload_mes_kbytes),
+      };
     }
 
-    if (!clientId) {
-      return { success: false, message: "Informe o CPF para localizar o cliente antes de abrir o chamado." };
+    case "open_support_ticket": {
+      const dossier = await ensureDossierForTool(ctx, args);
+      const assunto = String(args.assunto || "Suporte Técnico via WhatsApp").trim();
+      const descricao = String(args.descricao || "").trim();
+      const clientId = String(args.clientId || dossier?.clientId || "").trim();
+
+      if (!descricao) {
+        return { success: false, message: "Descrição é obrigatória para abrir chamado." };
+      }
+
+      if (dossier?.manutencao) {
+        const m = dossier.manutencao;
+        const areaLabel = m.bairros?.join(", ") || m.bairro || dossier.bairro || "Região";
+        return {
+          success: false,
+          blocked_by_regional_outage: true,
+          manutencao_regiao: m,
+          message: `Região ${areaLabel} já possui manutenção ativa (${
+            m.titulo || m.motivo || "Incidente regional"
+          }). Informe o cliente ao invés de abrir novo chamado.`,
+        };
+      }
+
+      if (!clientId) {
+        return {
+          success: false,
+          message: "Informe o CPF para localizar o cliente antes de abrir o chamado.",
+        };
+      }
+
+      return ctx.ispfy.criarTicket({
+        id_cliente: clientId,
+        requisicao: `${assunto}: ${descricao}\n\n[Aberto automaticamente pelo Assistente Josué IA]`,
+      });
     }
 
-    return ispfy.criarTicket({
-      id_cliente: clientId,
-      requisicao: `${assunto}: ${descricao}\n\n[Aberto automaticamente pelo Assistente Josué IA]`,
-    });
-  },
-};
-
-const JOSUE_GROQ_TOOLS: GroqToolDefinition[] = [
-  {
-    type: "function",
-    function: {
-      name: "get_client_info",
-      description:
-        "Busca informações cadastrais completas do cliente no ISPFY (nome, endereço, bairro, contratos e se há manutenção ativa na região) pelo CPF ou CNPJ.",
-      parameters: {
-        type: "object",
-        properties: {
-          cpf: {
-            type: "string",
-            description: "CPF ou CNPJ do cliente (apenas números ou formatado).",
-          },
-        },
-        required: ["cpf"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "list_invoices",
-      description:
-        "Lista as faturas em aberto do cliente no ISPFY com código PIX Copia e Cola, linha digitável do boleto e link de pagamento.",
-      parameters: {
-        type: "object",
-        properties: {
-          clientId: {
-            type: "string",
-            description: "O ID do cliente no ISPFY (opcional se enviar cpf).",
-          },
-          cpf: {
-            type: "string",
-            description: "CPF ou CNPJ do cliente (preferencial para PIX e boleto).",
-          },
-        },
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "trust_unlock",
-      description:
-        "Realiza a Liberação em Confiança (desbloqueio temporário) de um contrato suspenso por atraso no ISPFY.",
-      parameters: {
-        type: "object",
-        properties: {
-          contractId: {
-            type: "string",
-            description: "ID do contrato a ser liberado em confiança.",
-          },
-          cpf: {
-            type: "string",
-            description: "CPF ou CNPJ do cliente (opcional, recomendado).",
-          },
-        },
-        required: ["contractId"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "check_connection_status",
-      description:
-        "Diagnostica o status em tempo real da conexão/ponto de acesso do assinante no ISPFY (online/offline, IP, CTO/OLT, sinal óptico) e verifica rompimentos na região.",
-      parameters: {
-        type: "object",
-        properties: {
-          cpf: {
-            type: "string",
-            description: "CPF ou CNPJ do cliente para consulta de ponto.",
-          },
-        },
-        required: ["cpf"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "get_bandwidth_usage",
-      description:
-        "Consulta o consumo real de dados (download e upload) de um ponto de acesso nos últimos dias.",
-      parameters: {
-        type: "object",
-        properties: {
-          cpf: {
-            type: "string",
-            description: "CPF ou CNPJ do cliente (caso não tenha idPonto).",
-          },
-          idPonto: {
-            type: "string",
-            description: "ID do ponto de acesso no ISPFY (opcional).",
-          },
-          dias: {
-            type: "integer",
-            description: "Quantidade de dias (máximo 30, padrão 30).",
-          },
-        },
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "open_support_ticket",
-      description:
-        "Abre uma Ordem de Serviço / Ticket de suporte no ISPFY para o contrato do cliente, somente quando necessário e quando não houver manutenção regional em andamento.",
-      parameters: {
-        type: "object",
-        properties: {
-          contractId: {
-            type: "string",
-            description: "ID do contrato no ISPFY.",
-          },
-          cpf: {
-            type: "string",
-            description:
-              "CPF/CNPJ do cliente para validação e checagem de manutenção regional.",
-          },
-          assunto: {
-            type: "string",
-            description:
-              "Resumo curto do problema (ex: Cliente sem conexão / ONU LOS).",
-          },
-          descricao: {
-            type: "string",
-            description:
-              "Descrição detalhada relatada pelo cliente no atendimento.",
-          },
-        },
-        required: ["contractId", "assunto", "descricao"],
-      },
-    },
-  },
-];
+    default:
+      return { status: "erro", mensagem: `Ferramenta desconhecida: ${fnName}` };
+  }
+}
 
 const JOSUE_COPILOT_ADDENDUM = `MODO COPILOTO DO ATENDENTE:
 - Você está redigindo uma sugestão de mensagem pronta para o atendente humano da AVL Telecom revisar e enviar no WhatsApp.
 - Retorne APENAS o texto final da mensagem (sem títulos como "Sugestão:", sem aspas envolvendo o texto, sem explicações fora da mensagem).
-- Se o CPF/CNPJ do cliente já estiver informado no CONTEXTO DETECTADO DA SESSÃO, NÃO peça o CPF novamente — use as ferramentas ISPFY diretamente quando relevante para responder com dados reais (faturas, PIX, conexão, rompimentos).
+- Se o DOSSIÊ DO CLIENTE IDENTIFICADO já trouxer o assinante, NÃO peça o CPF novamente — use os dados e ferramentas ('send_pix_code', 'send_invoice_pdf', 'check_connection_status') para gerar dados reais.
 - Nunca acione 'trust_unlock' nem 'open_support_ticket' automaticamente em modo copiloto a menos que o cliente tenha pedido claramente na última mensagem.
 - Se o contexto indicar que a conversa é um GRUPO do WhatsApp, responda de forma natural para grupo (sem pedir CPF e sem tratar como atendimento 1-a-1 de assinante).`;
 
 function buildJosueSystemInstruction(params: {
   contextInfo?: string;
+  dossierContext?: string;
   mode?: "autonomous" | "copilot";
 }): string {
-  const parts = [JOSUE_SYSTEM_INSTRUCTION];
+  const { clock, greeting } = getBrasiliaTimeSummary();
+  const parts = [
+    JOSUE_SYSTEM_INSTRUCTION,
+    `HORÁRIO ATUAL (Brasília): ${clock} — saudação recomendada: "${greeting}".`,
+  ];
   if (params.mode === "copilot") {
     parts.push(JOSUE_COPILOT_ADDENDUM);
+  }
+  if (params.dossierContext?.trim()) {
+    parts.push(params.dossierContext.trim());
   }
   if (params.contextInfo?.trim()) {
     parts.push(`CONTEXTO DETECTADO DA SESSÃO:\n${params.contextInfo.trim()}`);
@@ -823,17 +1457,17 @@ function safeParseToolArgs(rawArgs: string): Record<string, any> {
 async function runJosueWithGroq(params: {
   messages: Array<{ isAdmin?: boolean; content: string; user?: string }>;
   clientName?: string;
-  contextInfo?: string;
+  systemInstruction: string;
   mode?: "autonomous" | "copilot";
+  execCtx: JosueExecutionContext;
 }): Promise<{ text: string; provider: "groq"; model: string }> {
-  const systemInstruction = buildJosueSystemInstruction(params);
-  const clientName = params.clientName || "Cliente";
+  const clientName = params.clientName || params.execCtx.dossier?.name || "Cliente";
   const rawMessages = params.messages
     .slice(-15)
     .filter((m) => String(m?.content || "").trim().length > 0);
 
   const groqMessages: GroqChatMessage[] = [
-    { role: "system", content: systemInstruction },
+    { role: "system", content: params.systemInstruction },
   ];
 
   if (rawMessages.length === 0) {
@@ -896,16 +1530,13 @@ async function runJosueWithGroq(params: {
       completion.toolCalls.map(async (tc) => {
         const fnName = tc.function?.name || "";
         const args = safeParseToolArgs(tc.function?.arguments || "{}");
-        const handler = josueToolHandlers[fnName];
         let toolResult: any;
         try {
-          toolResult = handler
-            ? await handler(args)
-            : { status: "erro", mensagem: `Ferramenta desconhecida: ${fnName}` };
+          toolResult = await executeJosueTool(params.execCtx, fnName, args);
         } catch (toolErr: any) {
           toolResult = {
             status: "erro",
-            mensagem: toolErr?.message || "Falha ao executar consulta no ISPFY.",
+            mensagem: toolErr?.message || "Falha ao executar consulta no ISPFY/SmartOLT.",
           };
         }
 
@@ -950,8 +1581,9 @@ async function sendChatWithRetry(chat: any, payload: any, retries = 3): Promise<
 async function runJosueWithGemini(params: {
   messages: Array<{ isAdmin?: boolean; content: string; user?: string }>;
   clientName?: string;
-  contextInfo?: string;
+  systemInstruction: string;
   mode?: "autonomous" | "copilot";
+  execCtx: JosueExecutionContext;
 }): Promise<{ text: string; provider: "gemini"; model: string }> {
   const apiKey = getOptionalGeminiKey();
   if (!apiKey) {
@@ -962,12 +1594,10 @@ async function runJosueWithGemini(params: {
   }
 
   const genAI = new GoogleGenerativeAI(apiKey);
-  const systemInstruction = buildJosueSystemInstruction(params);
-
   const model = genAI.getGenerativeModel({
     model: GEMINI_MODEL,
     tools: josueTools,
-    systemInstruction,
+    systemInstruction: params.systemInstruction,
   });
 
   const rawMessages = params.messages.slice(-15);
@@ -982,7 +1612,7 @@ async function runJosueWithGemini(params: {
 
   const chat = model.startChat({ history: history.slice(0, -1) });
   const lastMessage = String(rawMessages[rawMessages.length - 1]?.content || "");
-  const clientName = params.clientName || "Cliente";
+  const clientName = params.clientName || params.execCtx.dossier?.name || "Cliente";
 
   let result = await sendChatWithRetry(
     chat,
@@ -998,10 +1628,19 @@ async function runJosueWithGemini(params: {
 
     const functionResponses = await Promise.all(
       calls.map(async (call: any) => {
-        const handler = josueToolHandlers[call.name];
-        const toolResult = handler
-          ? await handler((call.args || {}) as Record<string, any>)
-          : { status: "erro", mensagem: `Ferramenta desconhecida: ${call.name}` };
+        let toolResult: any;
+        try {
+          toolResult = await executeJosueTool(
+            params.execCtx,
+            call.name,
+            (call.args || {}) as Record<string, any>
+          );
+        } catch (toolErr: any) {
+          toolResult = {
+            status: "erro",
+            mensagem: toolErr?.message || "Falha ao executar consulta no ISPFY/SmartOLT.",
+          };
+        }
 
         return {
           functionResponse: {
@@ -1024,7 +1663,7 @@ async function runJosueWithGemini(params: {
 }
 
 /**
- * Executa o assistente Josué IA com histórico e Function Calling ISPFY.
+ * Executa o assistente Josué IA com reconhecimento prévio ISPFY + SmartOLT e Function Calling.
  * Motor primário: Groq (baixa latência) com fallback automático para Gemini.
  */
 export async function runJosueChatDetailed(params: {
@@ -1032,14 +1671,82 @@ export async function runJosueChatDetailed(params: {
   clientName?: string;
   contextInfo?: string;
   mode?: "autonomous" | "copilot";
-}): Promise<{ text: string; provider: "groq" | "gemini"; model: string }> {
+  phone?: string;
+  chatId?: string;
+  cpf?: string;
+  clientId?: string;
+  preloadedClient?: any;
+  deliveryTarget?: JosueDeliveryTarget;
+}): Promise<JosueRunResult> {
   requireAnyAiProvider();
+
+  const mode = params.mode === "copilot" ? "copilot" : "autonomous";
+  const ispfy = getIspfyService();
+  const isGroup = isGroupIdentifier(params.chatId, params.contextInfo);
+
+  // Extrai possível CPF citado no contextInfo quando não vier explícito
+  let inferredCpf = normalizeDigits(params.cpf || "");
+  if (!inferredCpf && params.contextInfo) {
+    const cpfMatch = params.contextInfo.match(/\b(\d{3}\.?\d{3}\.?\d{3}-?\d{2}|\d{11}|\d{14})\b/);
+    if (cpfMatch) inferredCpf = cpfMatch[1].replace(/\D/g, "");
+  }
+
+  const dossier = isGroup
+    ? null
+    : await resolveFullClientDossier({
+        ispfy,
+        cpf: inferredCpf || undefined,
+        clientId: params.clientId,
+        phone: params.phone,
+        chatId: params.chatId,
+        preloadedClient: params.preloadedClient,
+      }).catch((err) => {
+        console.warn("⚠️ [Josué IA] Falha ao pré-carregar dossiê ISPFY+SmartOLT:", err?.message || err);
+        return null;
+      });
+
+  const execCtx: JosueExecutionContext = {
+    mode,
+    ispfy,
+    phone: params.phone,
+    chatId: params.chatId,
+    knownCpf: dossier?.cpf || inferredCpf || undefined,
+    knownClientId: dossier?.clientId || params.clientId || undefined,
+    dossier,
+    deliveryTarget: params.deliveryTarget,
+    sentPixCount: 0,
+    sentPdfCount: 0,
+  };
+
+  const dossierContext = dossier ? buildClientDossierContextText(dossier) : undefined;
+  const systemInstruction = buildJosueSystemInstruction({
+    contextInfo: params.contextInfo,
+    dossierContext,
+    mode,
+  });
+
+  const resolvedName = params.clientName || dossier?.name || "Cliente";
+  let modelReply: { text: string; provider: "groq" | "gemini"; model: string };
 
   if (hasGroqConfigured()) {
     try {
-      const groqRes = await runJosueWithGroq(params);
+      const groqRes = await runJosueWithGroq({
+        messages: params.messages,
+        clientName: resolvedName,
+        systemInstruction,
+        mode,
+        execCtx,
+      });
       if (groqRes.text?.trim()) {
-        return groqRes;
+        modelReply = groqRes;
+      } else {
+        modelReply = await runJosueWithGemini({
+          messages: params.messages,
+          clientName: resolvedName,
+          systemInstruction,
+          mode,
+          execCtx,
+        });
       }
     } catch (groqErr: any) {
       console.warn(
@@ -1048,10 +1755,35 @@ export async function runJosueChatDetailed(params: {
       if (!getOptionalGeminiKey()) {
         throw groqErr;
       }
+      modelReply = await runJosueWithGemini({
+        messages: params.messages,
+        clientName: resolvedName,
+        systemInstruction,
+        mode,
+        execCtx,
+      });
     }
+  } else {
+    modelReply = await runJosueWithGemini({
+      messages: params.messages,
+      clientName: resolvedName,
+      systemInstruction,
+      mode,
+      execCtx,
+    });
   }
 
-  return runJosueWithGemini(params);
+  return {
+    text: modelReply.text,
+    provider: modelReply.provider,
+    model: modelReply.model,
+    stagedPdf: execCtx.stagedPdf,
+    sentPixCount: execCtx.sentPixCount,
+    sentPdfCount: execCtx.sentPdfCount,
+    resolvedClientId: execCtx.dossier?.clientId || execCtx.knownClientId,
+    resolvedCpf: execCtx.dossier?.cpf || execCtx.knownCpf,
+    resolvedOnuSn: execCtx.dossier?.onu?.sn,
+  };
 }
 
 /**
@@ -1062,16 +1794,22 @@ export async function runJosueChat(params: {
   clientName?: string;
   contextInfo?: string;
   mode?: "autonomous" | "copilot";
+  phone?: string;
+  chatId?: string;
+  cpf?: string;
+  clientId?: string;
+  preloadedClient?: any;
+  deliveryTarget?: JosueDeliveryTarget;
 }): Promise<string> {
   const result = await runJosueChatDetailed(params);
   return result.text;
 }
 
 /**
- * Proxy autenticado para o assistente "Josué" / Copiloto IA (chat no painel) com Function Calling no ISPFY.
+ * Proxy autenticado para o assistente "Josué" / Copiloto IA (chat no painel) com Function Calling no ISPFY + SmartOLT.
  */
 export const aiChatJosue = functions
-  .runWith({ secrets: ["GEMINI_API_KEY"], timeoutSeconds: 60 })
+  .runWith({ secrets: ["GEMINI_API_KEY"], timeoutSeconds: 60, memory: "512MB" })
   .https.onCall(async (data, context) => {
     verifyAuth(context);
 
@@ -1083,6 +1821,11 @@ export const aiChatJosue = functions
         : undefined;
     const mode: "autonomous" | "copilot" =
       data?.mode === "copilot" ? "copilot" : "autonomous";
+    const chatId = typeof data?.chatId === "string" ? data.chatId.trim() : undefined;
+    const clientPhone =
+      typeof data?.clientPhone === "string" ? data.clientPhone.trim() : undefined;
+    const cpf = typeof data?.cpf === "string" ? data.cpf.trim() : undefined;
+    const clientId = typeof data?.clientId === "string" ? data.clientId.trim() : undefined;
 
     if (rawMessages.length === 0 && mode !== "copilot") {
       throw new functions.https.HttpsError(
@@ -1097,11 +1840,16 @@ export const aiChatJosue = functions
         clientName,
         contextInfo,
         mode,
+        chatId,
+        phone: clientPhone,
+        cpf,
+        clientId,
       });
       return {
         text: result.text,
         provider: result.provider,
         model: result.model,
+        ...(result.stagedPdf ? { stagedPdf: result.stagedPdf } : {}),
       };
     } catch (error: any) {
       console.error("❌ Erro no aiChatJosue:", error);

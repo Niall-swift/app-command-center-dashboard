@@ -23,6 +23,29 @@ const onuVlanCache = new Map<
   { data: SmartOltOnuVlanResult; expiresAt: number }
 >();
 
+export const SMARTOLT_AUTO_REFRESH_MS = 10_000;
+
+/**
+ * Mescla leitura leve ao vivo (status + sinal óptico) sobre os metadados já carregados da ONT.
+ */
+export function mergeSmartOltLiveOnu(base: SmartOltOnu, live: SmartOltOnu): SmartOltOnu {
+  return {
+    ...base,
+    status: live.status || base.status,
+    raw_status: live.raw_status || base.raw_status,
+    last_status_change: live.last_status_change || base.last_status_change,
+    signal_quality: live.signal_quality || base.signal_quality,
+    signal_1310:
+      live.signal_1310 && live.signal_1310 !== '-' ? live.signal_1310 : base.signal_1310,
+    signal_1490:
+      live.signal_1490 && live.signal_1490 !== '-' ? live.signal_1490 : base.signal_1490,
+    rx_power_numeric: live.rx_power_numeric ?? base.rx_power_numeric,
+    olt_rx_power_numeric: live.olt_rx_power_numeric ?? base.olt_rx_power_numeric,
+    vlan: live.vlan || base.vlan,
+    vlans: live.vlans && live.vlans.length > 0 ? live.vlans : base.vlans,
+  };
+}
+
 class SmartOltService {
   private client: AxiosInstance;
 
@@ -207,6 +230,33 @@ class SmartOltService {
   async findOnu(query: string): Promise<SmartOltOnu | null> {
     const res = await this.findClientOnu({ queries: [query] });
     return res.onu;
+  }
+
+  /**
+   * Busca telemetria ao vivo leve (status + sinal RX/TX) sem histórico pesado (ideal para polling de 10s).
+   */
+  async getOnuLive(onuExternalId: string, fresh = false): Promise<SmartOltOnu | null> {
+    const cleanId = String(onuExternalId || '').trim();
+    if (!cleanId) return null;
+    try {
+      const response = await this.client.get<{
+        status: boolean;
+        onu?: SmartOltOnu;
+      }>(`/onu-live/${encodeURIComponent(cleanId)}`, {
+        params: fresh ? { fresh: '1' } : undefined,
+      });
+      if (!response.data.status || !response.data.onu) return null;
+      return response.data.onu;
+    } catch (error: unknown) {
+      const statusCode = (error as { response?: { status?: number } })?.response?.status;
+      if (statusCode === 404) {
+        // Fallback automático caso o backend remoto ainda esteja sem /onu-live
+        const diag = await this.getOnuDiagnostics(cleanId, true);
+        return diag?.onu || null;
+      }
+      console.error('Erro ao atualizar telemetria ao vivo da ONT:', error);
+      return null;
+    }
   }
 
   /**

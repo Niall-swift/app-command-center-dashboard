@@ -5,6 +5,7 @@ import { useTheme } from 'next-themes';
 import {
   AlertTriangle,
   Bell,
+  Bold,
   Check,
   Contrast,
   Eye,
@@ -47,8 +48,11 @@ import {
 import {
   ACCENT_PRESETS,
   WORKSPACE_MODES,
+  normalizeHexColor,
+  resolveAccentTokens,
   type AccentPresetId,
   type AutoLockMinutes,
+  type BuiltInAccentPresetId,
   type DensityMode,
   type FontScaleMode,
   type HeaderStyleMode,
@@ -309,6 +313,7 @@ export const PersonalizeStudioSheet: React.FC<PersonalizeStudioSheetProps> = ({
   const { preferences, updatePreferences, resetPreferences } = useUiPreferences();
   const [activeSection, setActiveSection] = useState<StudioSectionId>(initialSection);
   const [customUrlDraft, setCustomUrlDraft] = useState(preferences.splashCustomBgUrl);
+  const [customColorDraft, setCustomColorDraft] = useState(preferences.customAccentColor);
   const [showEntryPreview, setShowEntryPreview] = useState(false);
   const [playingSirenPreview, setPlayingSirenPreview] = useState<OutageSirenSoundId | null>(null);
   const sirenPreviewStopRef = useRef<(() => void) | null>(null);
@@ -376,6 +381,10 @@ export const PersonalizeStudioSheet: React.FC<PersonalizeStudioSheetProps> = ({
   useEffect(() => {
     setCustomUrlDraft(preferences.splashCustomBgUrl);
   }, [preferences.splashCustomBgUrl]);
+
+  useEffect(() => {
+    setCustomColorDraft(preferences.customAccentColor);
+  }, [preferences.customAccentColor]);
 
   const allowedScreens = useMemo(
     () => SCREEN_PERMISSIONS.filter((s) => canAccessRoute(s.path)),
@@ -554,11 +563,21 @@ export const PersonalizeStudioSheet: React.FC<PersonalizeStudioSheetProps> = ({
               </div>
 
               {/* Cor de Destaque */}
-              <div className="space-y-2 pt-1">
-                <span className="text-xs font-medium text-foreground">Cor de destaque</span>
+              <div className="space-y-2.5 pt-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-foreground">Cor de destaque</span>
+                  {preferences.accent === 'custom' && (
+                    <span className="text-[10px] font-mono font-semibold text-primary">
+                      {preferences.customAccentColor}
+                    </span>
+                  )}
+                </div>
                 <div className="grid grid-cols-6 gap-2">
-                  {(Object.values(ACCENT_PRESETS) as Array<(typeof ACCENT_PRESETS)[AccentPresetId]>).map(
-                    (preset) => {
+                  {(
+                    Object.values(ACCENT_PRESETS) as Array<
+                      (typeof ACCENT_PRESETS)[BuiltInAccentPresetId]
+                    >
+                  ).map((preset) => {
                       const active = preferences.accent === preset.id;
                       return (
                         <button
@@ -585,6 +604,90 @@ export const PersonalizeStudioSheet: React.FC<PersonalizeStudioSheetProps> = ({
                       );
                     }
                   )}
+                </div>
+
+                {/* Seletor livre para escolher qualquer cor */}
+                <div
+                  className={`flex items-center justify-between gap-2.5 p-2 rounded-xl border transition-all ${
+                    preferences.accent === 'custom'
+                      ? 'border-primary bg-primary/[0.06]'
+                      : 'border-border/70 bg-secondary/40'
+                  }`}
+                >
+                  <label className="flex items-center gap-2.5 min-w-0 cursor-pointer">
+                    <span className="relative w-8 h-8 rounded-full shrink-0 flex items-center justify-center overflow-hidden shadow-sm ring-2 ring-black/10 dark:ring-white/20">
+                      <span
+                        className="absolute inset-0"
+                        style={{
+                          background:
+                            preferences.accent === 'custom'
+                              ? preferences.customAccentColor
+                              : 'conic-gradient(from 0deg, #ef4444, #f59e0b, #10b981, #3b82f6, #8b5cf6, #ec4899, #ef4444)',
+                        }}
+                      />
+                      <input
+                        type="color"
+                        value={preferences.customAccentColor}
+                        onChange={(e) => {
+                          const hex = normalizeHexColor(e.target.value);
+                          setCustomColorDraft(hex);
+                          updatePreferences({ accent: 'custom', customAccentColor: hex });
+                        }}
+                        aria-label="Escolher qualquer cor personalizada"
+                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                      />
+                      {preferences.accent === 'custom' && (
+                        <Check
+                          className="relative w-3.5 h-3.5 drop-shadow pointer-events-none"
+                          style={{
+                            color: `hsl(${
+                              resolveAccentTokens(
+                                'custom',
+                                preferences.customAccentColor,
+                                resolvedTheme === 'dark'
+                              ).foregroundHsl
+                            })`,
+                          }}
+                        />
+                      )}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-foreground leading-tight">
+                        Qualquer cor
+                      </p>
+                      <p className="text-[10px] text-muted-foreground truncate">
+                        Clique no círculo para abrir o seletor
+                      </p>
+                    </div>
+                  </label>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <Input
+                      value={customColorDraft}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setCustomColorDraft(raw);
+                        if (/^#[0-9a-f]{6}$/i.test(raw.trim())) {
+                          const hex = normalizeHexColor(raw);
+                          updatePreferences({ accent: 'custom', customAccentColor: hex });
+                        }
+                      }}
+                      onBlur={() => {
+                        const trimmed = customColorDraft.trim();
+                        if (/^#?[0-9a-f]{3}([0-9a-f]{3})?$/i.test(trimmed)) {
+                          const hex = normalizeHexColor(trimmed);
+                          setCustomColorDraft(hex);
+                          updatePreferences({ accent: 'custom', customAccentColor: hex });
+                        } else {
+                          setCustomColorDraft(preferences.customAccentColor);
+                        }
+                      }}
+                      maxLength={7}
+                      placeholder="#3B82F6"
+                      aria-label="Código hexadecimal da cor personalizada"
+                      className="h-7 w-[84px] px-2 text-[11px] font-mono uppercase bg-background text-center"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -683,6 +786,36 @@ export const PersonalizeStudioSheet: React.FC<PersonalizeStudioSheetProps> = ({
                 </div>
               </div>
 
+              {/* Texto em negrito no sistema */}
+              <div
+                onClick={() => updatePreferences({ boldText: !preferences.boldText })}
+                className="flex items-center justify-between gap-3 p-2 -mx-2 rounded-xl hover:bg-secondary/50 cursor-pointer transition-colors"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span
+                    className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                      preferences.boldText
+                        ? 'bg-primary text-primary-foreground'
+                        : 'bg-secondary text-muted-foreground'
+                    }`}
+                  >
+                    <Bold className="w-3.5 h-3.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-foreground">Texto em negrito</p>
+                    <p className="text-[11px] text-muted-foreground truncate">
+                      Deixa textos e rótulos mais fortes em todo o sistema
+                    </p>
+                  </div>
+                </div>
+                <Switch
+                  checked={preferences.boldText}
+                  onCheckedChange={(checked) => updatePreferences({ boldText: checked })}
+                  onClick={(e) => e.stopPropagation()}
+                  aria-label="Ativar texto em negrito no sistema"
+                />
+              </div>
+
               {/* Arredondamento */}
               <div className="flex items-center justify-between gap-3">
                 <div>
@@ -737,7 +870,11 @@ export const PersonalizeStudioSheet: React.FC<PersonalizeStudioSheetProps> = ({
                 {(() => {
                   const previewDark =
                     resolvedTheme === 'dark' || preferences.sidebarStyle === 'obsidian';
-                  const swatch = (ACCENT_PRESETS[preferences.accent] || ACCENT_PRESETS.blue).swatch;
+                  const swatch = resolveAccentTokens(
+                    preferences.accent,
+                    preferences.customAccentColor,
+                    resolvedTheme === 'dark'
+                  ).swatch;
                   const barWidthClass =
                     preferences.sidebarWidth === 'compact'
                       ? 'w-[86px]'
@@ -1902,7 +2039,13 @@ export const PersonalizeStudioSheet: React.FC<PersonalizeStudioSheetProps> = ({
                         id: 'accent',
                         label: 'Aura da Cor',
                         style: {
-                          background: `radial-gradient(circle at 50% 30%, ${ACCENT_PRESETS[preferences.accent].swatch}44 0%, #090b10 78%)`,
+                          background: `radial-gradient(circle at 50% 30%, ${
+                            resolveAccentTokens(
+                              preferences.accent,
+                              preferences.customAccentColor,
+                              true
+                            ).swatch
+                          }44 0%, #090b10 78%)`,
                         },
                       },
                       {

@@ -4,7 +4,7 @@ import { Delete, Grid3X3, Loader2, LogOut, X } from 'lucide-react';
 import type { PanelUserRole } from '@/config/permissions';
 import type { VerifyPinResponse } from '@/services/panelUsersService';
 import {
-  ACCENT_PRESETS,
+  resolveAccentTokens,
   useUiPreferences,
 } from '@/contexts/UiPreferencesContext';
 
@@ -268,8 +268,13 @@ export const Ps5UserSplashScreen: React.FC<Ps5UserSplashScreenProps> = ({
           aria-hidden="true"
           className="fixed inset-0 pointer-events-none"
           style={{
-            background: `radial-gradient(circle at 50% 32%, ${(ACCENT_PRESETS[preferences.accent] || ACCENT_PRESETS.blue).swatch
-              }36 0%, #0a0c12 58%, #050609 100%)`,
+            background: `radial-gradient(circle at 50% 32%, ${
+              resolveAccentTokens(
+                preferences.accent,
+                preferences.customAccentColor,
+                true
+              ).swatch
+            }36 0%, #0a0c12 58%, #050609 100%)`,
           }}
         />
       ) : (

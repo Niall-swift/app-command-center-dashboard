@@ -245,6 +245,42 @@ export class WhapiService {
     }
   }
 
+  /**
+   * Opção 1: envia 2 bolhas em ordem (resumo/instrução + código PIX puro isolado fácil de copiar)
+   */
+  async sendPixCleanText(params: {
+    to: string;
+    pixCode: string;
+    message?: string;
+  }): Promise<WhapiResponse & { headerId?: string; codeId?: string }> {
+    try {
+      const res = await this.callZapiProxy<{
+        sent?: boolean;
+        headerId?: string;
+        codeId?: string;
+        error?: string;
+      }>({
+        action: 'send_pix_clean_text',
+        phone: this.formatPhoneNumber(params.to),
+        pixCode: params.pixCode,
+        message: params.message,
+      });
+      return {
+        sent: Boolean(res.sent),
+        id: res.codeId || res.headerId,
+        headerId: res.headerId,
+        codeId: res.codeId,
+        error: res.error,
+        message: res.sent ? 'PIX em bolha isolada enviado com sucesso!' : undefined,
+      };
+    } catch (error) {
+      return {
+        sent: false,
+        error: error instanceof Error ? error.message : 'Erro ao enviar PIX em texto isolado',
+      };
+    }
+  }
+
   async sendButtonList(params: {
     to: string;
     message: string;
