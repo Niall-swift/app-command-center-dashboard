@@ -888,9 +888,9 @@ html.dark[data-canvas-pattern="dots"] .avl-canvas-bg {
   border-color: rgba(16, 185, 129, 0.3) !important;
 }
 
-/* 8. Input & Form Control Polish (preserva blocos travados no tema claro) */
+/* 8. Input & Form Control Polish (preserva blocos travados no tema claro e o composer arredondado do Chat) */
 .dark input:not([type="checkbox"]):not([type="radio"]):not([data-theme-lock="light"] *),
-.dark textarea:not([data-theme-lock="light"] *),
+.dark textarea:not([data-theme-lock="light"] *):not([data-composer-input="true"]),
 .dark select:not([data-theme-lock="light"] *) {
   background-color: hsl(222 35% 12%) !important;
   border-color: rgba(255, 255, 255, 0.12) !important;
@@ -898,7 +898,7 @@ html.dark[data-canvas-pattern="dots"] .avl-canvas-bg {
 }
 
 .dark[data-surface="oled"] input:not([type="checkbox"]):not([type="radio"]):not([data-theme-lock="light"] *),
-.dark[data-surface="oled"] textarea:not([data-theme-lock="light"] *),
+.dark[data-surface="oled"] textarea:not([data-theme-lock="light"] *):not([data-composer-input="true"]),
 .dark[data-surface="oled"] select:not([data-theme-lock="light"] *) {
   background-color: hsl(var(--secondary)) !important;
   border-color: hsl(var(--border)) !important;
@@ -910,9 +910,22 @@ html.dark[data-canvas-pattern="dots"] .avl-canvas-bg {
 }
 
 .dark input:focus-visible,
-.dark textarea:focus-visible {
+.dark textarea:not([data-composer-input="true"]):focus-visible {
   border-color: hsl(var(--primary)) !important;
   box-shadow: 0 0 0 2px hsl(var(--primary) / 0.24) !important;
+}
+
+@keyframes avl-smooth-caret-blink {
+  0%, 45%, 100% {
+    opacity: 1;
+  }
+  55%, 90% {
+    opacity: 0.18;
+  }
+}
+
+.avl-smooth-caret-idle {
+  animation: avl-smooth-caret-blink 1.05s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 /* Protege páginas públicas com tema claro intencional (ex: PublicChatForm) quando o dispositivo está em Dark Mode */

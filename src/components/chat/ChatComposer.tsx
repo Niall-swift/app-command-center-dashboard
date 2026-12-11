@@ -44,6 +44,7 @@ import {
   type SlashMacro,
 } from '@/services/chatSlashMacrosService';
 import type { ChatMediaPayload, ReplyToSnapshot } from '@/types/dashboard';
+import { useOptionalUiPreferences } from '@/contexts/UiPreferencesContext';
 
 const QUICK_EMOJIS = [
   '😊',
@@ -193,8 +194,28 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
     const [isRecording, setIsRecording] = useState(false);
     const [recordingTime, setRecordingTime] = useState(0);
     const [audioLevels, setAudioLevels] = useState<number[]>([20, 35, 25, 40, 30, 20, 35, 25]);
+    const [isFocused, setIsFocused] = useState(false);
+    const [isTypingPulse, setIsTypingPulse] = useState(false);
+    const [smoothCaretActive, setSmoothCaretActive] = useState(false);
+
+    const uiPrefs = useOptionalUiPreferences();
+    const isReducedMotion = Boolean(uiPrefs?.preferences.reducedMotion);
 
     const textareaRef = useRef<HTMLTextAreaElement>(null);
+    const smoothCaretElRef = useRef<HTMLSpanElement>(null);
+    const smoothTrailElRef = useRef<HTMLSpanElement>(null);
+    const caretBurstElRef = useRef<HTMLSpanElement>(null);
+    const lastDraftLenRef = useRef<number>(0);
+    const lastCaretPosRef = useRef<{ x: number; y: number; h: number }>({
+      x: 16,
+      y: 10,
+      h: 20,
+    });
+    const caretMirrorRef = useRef<HTMLDivElement>(null);
+    const caretMirrorTextRef = useRef<HTMLSpanElement>(null);
+    const caretMirrorMarkerRef = useRef<HTMLSpanElement>(null);
+    const typingPulseTimerRef = useRef<number | null>(null);
+    const burstTimerRef = useRef<number | null>(null);
     const imageInputRef = useRef<HTMLInputElement>(null);
     const videoInputRef = useRef<HTMLInputElement>(null);
     const audioInputRef = useRef<HTMLInputElement>(null);
@@ -203,6 +224,180 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
     const mediaRecorderRef = useRef<MediaRecorder | null>(null);
     const recordingTimerRef = useRef<number | null>(null);
     const recordingDurationRef = useRef<number>(0);
+
+    const syncTextareaHeight = useCallback(
+      (el: HTMLTextAreaElement | null, reset = false) => {
+        if (!el) return;
+        if (reset) {
+          el.style.height = '40px';
+          return;
+        }
+        const prevHeight = el.style.height || `${el.clientHeight || 40}px`;
+        el.style.transition = 'none';
+        el.style.height = '40px';
+        const nextHeight = Math.max(40, Math.min(el.scrollHeight, 128));
+        if (isReducedMotion) {
+          el.style.transition = '';
+          el.style.height = `${nextHeight}px`;
+          return;
+        }
+        el.style.height = prevHeight;
+        void el.offsetHeight;
+        el.style.transition = '';
+        el.style.height = `${nextHeight}px`;
+      },
+      [isReducedMotion]
+    );
+
+    const triggerCaretBurst = useCallback(
+      (x: number, y: number, h: number) => {
+        const burst = caretBurstElRef.current;
+        if (!burst || isReducedMotion) return;
+        burst.style.transition = 'none';
+        burst.style.height = `${h + 6}px`;
+        burst.style.transform = `translate3d(${x - 6}px, ${y - 3}px, 0) scale(0.75)`;
+        burst.style.opacity = '0.65';
+        void burst.offsetHeight;
+        burst.style.transition =
+          'transform 260ms cubic-bezier(0.16, 1, 0.3, 1), opacity 260ms ease-out';
+        burst.style.transform = `translate3d(${x - 6}px, ${y - 3}px, 0) scale(1.75)`;
+        burst.style.opacity = '0';
+        if (burstTimerRef.current) {
+          window.clearTimeout(burstTimerRef.current);
+        }
+        burstTimerRef.current = window.setTimeout(() => {
+          burstTimerRef.current = null;
+        }, 260);
+      },
+      [isReducedMotion]
+    );
+
+    const syncSmoothCaret = useCallback(
+      (emitBurst = false) => {
+        const el = textareaRef.current;
+        const mirror = caretMirrorRef.current;
+        const mirrorText = caretMirrorTextRef.current;
+        const marker = caretMirrorMarkerRef.current;
+        const caretEl = smoothCaretElRef.current;
+        const trailEl = smoothTrailElRef.current;
+
+        if (
+          isReducedMotion ||
+          !el ||
+          !mirror ||
+          !mirrorText ||
+          !marker ||
+          document.activeElement !== el ||
+          el.selectionStart !== el.selectionEnd
+        ) {
+          if (el) el.style.caretColor = '';
+          if (caretEl) caretEl.style.opacity = '0';
+          if (trailEl) trailEl.style.opacity = '0';
+          setSmoothCaretActive(false);
+          return;
+        }
+
+        const cs = window.getComputedStyle(el);
+        mirror.style.width = `${el.clientWidth}px`;
+        mirror.style.fontFamily = cs.fontFamily;
+        mirror.style.fontSize = cs.fontSize;
+        mirror.style.fontWeight = cs.fontWeight;
+        mirror.style.fontStyle = cs.fontStyle;
+        mirror.style.letterSpacing = cs.letterSpacing;
+        mirror.style.lineHeight = cs.lineHeight;
+        mirror.style.paddingTop = cs.paddingTop;
+        mirror.style.paddingRight = cs.paddingRight;
+        mirror.style.paddingBottom = cs.paddingBottom;
+        mirror.style.paddingLeft = cs.paddingLeft;
+        mirror.style.textTransform = cs.textTransform;
+
+        const pos = el.selectionStart ?? el.value.length;
+        mirrorText.textContent = el.value.slice(0, pos);
+
+        const parsedLineHeight = parseFloat(cs.lineHeight);
+        const parsedFontSize = parseFloat(cs.fontSize) || 14;
+        const caretHeight = Math.round(
+          Number.isFinite(parsedLineHeight) ? Math.min(parsedLineHeight, parsedFontSize * 1.45) : 20
+        );
+        const verticalPad = Number.isFinite(parsedLineHeight)
+          ? Math.max(0, (parsedLineHeight - caretHeight) / 2)
+          : 0;
+
+        const rawX = marker.offsetLeft - el.scrollLeft;
+        const rawY = marker.offsetTop - el.scrollTop + verticalPad;
+        const clipped = rawY < -2 || rawY > el.clientHeight - caretHeight * 0.4;
+
+        if (clipped) {
+          el.style.caretColor = '';
+          if (caretEl) caretEl.style.opacity = '0';
+          if (trailEl) trailEl.style.opacity = '0';
+          setSmoothCaretActive(false);
+          return;
+        }
+
+        const x = Math.max(2, Math.min(rawX, Math.max(2, el.clientWidth - 4)));
+        const y = Math.max(2, rawY);
+        lastCaretPosRef.current = { x, y, h: caretHeight };
+
+        el.style.caretColor = 'transparent';
+        if (caretEl) {
+          caretEl.style.height = `${caretHeight}px`;
+          caretEl.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+          caretEl.style.opacity = '1';
+        }
+        if (trailEl) {
+          trailEl.style.height = `${caretHeight}px`;
+          trailEl.style.transform = `translate3d(${x - 2}px, ${y}px, 0)`;
+          trailEl.style.opacity = '0.42';
+        }
+        setSmoothCaretActive(true);
+
+        if (emitBurst) {
+          triggerCaretBurst(x, y, caretHeight);
+        }
+      },
+      [isReducedMotion, triggerCaretBurst]
+    );
+
+    const triggerTypingPulse = useCallback(() => {
+      if (isReducedMotion) return;
+      setIsTypingPulse(true);
+      if (typingPulseTimerRef.current) {
+        window.clearTimeout(typingPulseTimerRef.current);
+      }
+      typingPulseTimerRef.current = window.setTimeout(() => {
+        setIsTypingPulse(false);
+        typingPulseTimerRef.current = null;
+      }, 220);
+    }, [isReducedMotion]);
+
+    useEffect(() => {
+      const id = requestAnimationFrame(() => syncSmoothCaret(false));
+      return () => cancelAnimationFrame(id);
+    }, [draft, caretPos, isFocused, isPrivateMode, syncSmoothCaret]);
+
+    useEffect(() => {
+      const el = textareaRef.current;
+      if (!el || typeof ResizeObserver === 'undefined') return;
+      const observer = new ResizeObserver(() => {
+        requestAnimationFrame(() => syncSmoothCaret(false));
+      });
+      observer.observe(el);
+      return () => observer.disconnect();
+    }, [syncSmoothCaret]);
+
+    useEffect(() => {
+      return () => {
+        if (typingPulseTimerRef.current) {
+          window.clearTimeout(typingPulseTimerRef.current);
+          typingPulseTimerRef.current = null;
+        }
+        if (burstTimerRef.current) {
+          window.clearTimeout(burstTimerRef.current);
+          burstTimerRef.current = null;
+        }
+      };
+    }, []);
     const cancelRecordingRef = useRef<boolean>(false);
     const audioCtxRef = useRef<AudioContext | null>(null);
     const analyserRafRef = useRef<number | null>(null);
@@ -213,12 +408,13 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
       () => ({
         setDraft: (text: string) => {
           setDraft(text);
+          setCaretPos(text.length);
           requestAnimationFrame(() => {
             const el = textareaRef.current;
             if (!el) return;
-            el.style.height = 'auto';
-            el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+            syncTextareaHeight(el);
             el.focus();
+            syncSmoothCaret();
           });
         },
         focus: () => {
@@ -228,7 +424,7 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
           setIsPrivateMode(false);
         },
       }),
-      []
+      [syncSmoothCaret, syncTextareaHeight]
     );
 
     // Fecha popovers ao trocar de conversa
@@ -479,11 +675,11 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
           if (!el) return;
           el.focus();
           el.setSelectionRange(nextCaret, nextCaret);
-          el.style.height = 'auto';
-          el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+          syncTextareaHeight(el);
+          syncSmoothCaret();
         });
       },
-      [activeMentionMatch, draft]
+      [activeMentionMatch, draft, syncSmoothCaret, syncTextareaHeight]
     );
 
     const triggerMentionInsert = useCallback(() => {
@@ -510,16 +706,17 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
       (macro: SlashMacro) => {
         const resolvedText = applySlashMacroVariables(macro.text, clientName);
         setDraft(resolvedText);
+        setCaretPos(resolvedText.length);
         setSlashMenuDismissed(false);
         requestAnimationFrame(() => {
           const el = textareaRef.current;
           if (!el) return;
-          el.style.height = 'auto';
-          el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+          syncTextareaHeight(el);
           el.focus();
+          syncSmoothCaret();
         });
       },
-      [clientName]
+      [clientName, syncSmoothCaret, syncTextareaHeight]
     );
 
     const openMacrosManager = useCallback((prefillCmd?: string) => {
@@ -573,9 +770,7 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
       if (ok) {
         setDraft('');
         setCaretPos(0);
-        if (textareaRef.current) {
-          textareaRef.current.style.height = 'auto';
-        }
+        syncTextareaHeight(textareaRef.current, true);
         setShowEmojiPicker(false);
         if (privateFlag) setIsPrivateMode(false);
       }
@@ -585,12 +780,13 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
       const suggestion = await onSuggestAiReply();
       if (suggestion) {
         setDraft(suggestion);
+        setCaretPos(suggestion.length);
         requestAnimationFrame(() => {
           const el = textareaRef.current;
           if (!el) return;
-          el.style.height = 'auto';
-          el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+          syncTextareaHeight(el);
           el.focus();
+          syncSmoothCaret();
         });
       }
     };
@@ -964,7 +1160,7 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
             </div>
           </div>
         ) : (
-          <div className="flex items-end gap-1.5 sm:gap-2 bg-secondary/40 p-2 rounded-2xl border border-border focus-within:border-primary/50 focus-within:bg-secondary/60 transition-all shadow-inner">
+          <div className="flex items-end gap-1.5 sm:gap-2 bg-secondary/45 px-2.5 py-2 rounded-[28px] border border-border/80 focus-within:border-primary/50 focus-within:bg-secondary/65 transition-all duration-200 shadow-inner">
             {showPrivateNoteBtn && (
               <Button
                 type="button"
@@ -1084,91 +1280,194 @@ const ChatComposerBase = forwardRef<ChatComposerHandle, ChatComposerProps>(
               </Button>
             )}
 
-            <textarea
-              ref={textareaRef}
-              placeholder={
+            <div
+              className={`relative flex-1 min-w-0 rounded-[22px] border overflow-hidden transition-all duration-200 ${
                 isPrivateMode
-                  ? 'Escreva uma nota interna (não vai para o cliente)...'
-                  : stagedMedia
-                  ? 'Adicione uma legenda opcional...'
-                  : isGroupChat
-                  ? 'Mensagem, @mencionar ou /atalhos...'
-                  : 'Mensagem, /atalhos ou cole uma foto (Ctrl+V)...'
-              }
-              className={`flex-1 bg-transparent border-none focus:outline-none focus:ring-0 text-sm py-2.5 resize-none max-h-32 transition-colors text-foreground placeholder:text-muted-foreground ${
-                isPrivateMode ? 'placeholder:text-amber-500/70 text-amber-600 dark:text-amber-300' : ''
+                  ? 'bg-amber-500/[0.06] border-amber-500/40 focus-within:border-amber-500 focus-within:shadow-[0_0_0_2px_rgba(245,158,11,0.16)]'
+                  : `bg-background/85 dark:bg-white/[0.05] ${
+                      isTypingPulse
+                        ? 'border-primary/75 shadow-[0_0_16px_-4px_hsl(var(--primary)/0.38),0_0_0_2px_hsl(var(--primary)/0.2)]'
+                        : 'border-border/60 focus-within:border-primary/55 focus-within:bg-background dark:focus-within:bg-white/[0.075] focus-within:shadow-[0_0_0_2px_hsl(var(--primary)/0.14)]'
+                    }`
               }`}
-              rows={1}
-              value={draft}
-              onPaste={handlePaste}
-              onClick={(e) => setCaretPos(e.currentTarget.selectionStart ?? draft.length)}
-              onKeyUp={(e) => setCaretPos(e.currentTarget.selectionStart ?? draft.length)}
-              onChange={(e) => {
-                setDraft(e.target.value);
-                setCaretPos(e.target.selectionStart ?? e.target.value.length);
-                setSlashMenuDismissed(false);
-                setMentionMenuDismissed(false);
-                e.target.style.height = 'auto';
-                e.target.style.height = `${Math.min(e.target.scrollHeight, 128)}px`;
-              }}
-              onKeyDown={(e) => {
-                if (activeMentionMatch && mentionCandidates.length > 0) {
-                  if (e.key === 'ArrowDown') {
-                    e.preventDefault();
-                    setMentionSelectedIndex((prev) => (prev + 1) % mentionCandidates.length);
-                    return;
-                  }
-                  if (e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    setMentionSelectedIndex(
-                      (prev) => (prev - 1 + mentionCandidates.length) % mentionCandidates.length
-                    );
-                    return;
-                  }
-                  if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
-                    e.preventDefault();
-                    const picked =
-                      mentionCandidates[mentionSelectedIndex] || mentionCandidates[0];
-                    if (picked) applyMentionCandidate(picked);
-                    return;
-                  }
+            >
+              {/* Espelho invisível para posicionamento exato do cursor deslizante suave */}
+              <div
+                ref={caretMirrorRef}
+                aria-hidden="true"
+                className="pointer-events-none invisible absolute left-0 top-0 whitespace-pre-wrap break-words box-border"
+                style={{ overflowWrap: 'break-word', wordBreak: 'normal', tabSize: 4 }}
+              >
+                <span ref={caretMirrorTextRef} />
+                <span ref={caretMirrorMarkerRef} className="inline-block w-0 align-top">
+                  &#8203;
+                </span>
+              </div>
+
+              {/* Halo pontual suave no caractere recém-digitado */}
+              <span
+                ref={caretBurstElRef}
+                aria-hidden="true"
+                className="pointer-events-none absolute left-0 top-0 z-10 w-3.5 rounded-full opacity-0 blur-[2px]"
+                style={{
+                  backgroundColor: isPrivateMode ? '#f59e0b' : 'hsl(var(--primary))',
+                }}
+              />
+
+              {/* Rastro líquido seguidor do cursor */}
+              <span
+                ref={smoothTrailElRef}
+                aria-hidden="true"
+                className="pointer-events-none absolute left-0 top-0 z-10 w-[5px] rounded-full opacity-0 blur-[1.5px]"
+                style={{
+                  height: lastCaretPosRef.current.h,
+                  transform: `translate3d(${lastCaretPosRef.current.x - 2}px, ${lastCaretPosRef.current.y}px, 0)`,
+                  transition: isReducedMotion
+                    ? 'none'
+                    : 'transform 260ms cubic-bezier(0.16, 1, 0.3, 1), opacity 160ms ease',
+                  backgroundColor: isPrivateMode ? '#f59e0b' : 'hsl(var(--primary))',
+                }}
+              />
+
+              {/* Cursor deslizante principal */}
+              <span
+                ref={smoothCaretElRef}
+                aria-hidden="true"
+                className={`pointer-events-none absolute left-0 top-0 z-10 w-[2.5px] rounded-full opacity-0 ${
+                  isFocused && smoothCaretActive && !isTypingPulse && !isReducedMotion
+                    ? 'avl-smooth-caret-idle'
+                    : ''
+                }`}
+                style={{
+                  height: lastCaretPosRef.current.h,
+                  transform: `translate3d(${lastCaretPosRef.current.x}px, ${lastCaretPosRef.current.y}px, 0)`,
+                  transition: isReducedMotion
+                    ? 'none'
+                    : 'transform 155ms cubic-bezier(0.16, 1, 0.3, 1), opacity 120ms ease',
+                  backgroundColor: isPrivateMode ? '#f59e0b' : 'hsl(var(--primary))',
+                  boxShadow: isPrivateMode
+                    ? '0 0 10px rgba(245, 158, 11, 0.65)'
+                    : '0 0 10px hsl(var(--primary) / 0.7)',
+                }}
+              />
+
+              <textarea
+                ref={textareaRef}
+                data-composer-input="true"
+                placeholder={
+                  isPrivateMode
+                    ? 'Escreva uma nota interna (não vai para o cliente)...'
+                    : stagedMedia
+                    ? 'Adicione uma legenda opcional...'
+                    : isGroupChat
+                    ? 'Mensagem, @mencionar ou /atalhos...'
+                    : 'Mensagem, /atalhos ou cole uma foto (Ctrl+V)...'
                 }
-                if (isSlashQueryActive && activeSlashMacros.length > 0) {
-                  if (e.key === 'ArrowDown') {
+                className={`w-full block rounded-[22px] bg-transparent border-0 px-4 py-2.5 text-sm leading-5 resize-none max-h-32 focus:outline-none focus:ring-0 transition-colors text-foreground placeholder:text-muted-foreground ${
+                  isPrivateMode ? 'placeholder:text-amber-500/70 text-amber-600 dark:text-amber-300' : ''
+                }`}
+                style={{
+                  minHeight: '40px',
+                  height: '40px',
+                  transition: isReducedMotion
+                    ? undefined
+                    : 'height 160ms cubic-bezier(0.16, 1, 0.3, 1)',
+                }}
+                rows={1}
+                value={draft}
+                onPaste={handlePaste}
+                onFocus={() => {
+                  setIsFocused(true);
+                  syncSmoothCaret(false);
+                }}
+                onBlur={() => {
+                  setIsFocused(false);
+                  syncSmoothCaret(false);
+                }}
+                onScroll={() => syncSmoothCaret(false)}
+                onSelect={(e) => {
+                  setCaretPos(e.currentTarget.selectionStart ?? draft.length);
+                  syncSmoothCaret(false);
+                }}
+                onClick={(e) => {
+                  setCaretPos(e.currentTarget.selectionStart ?? draft.length);
+                  syncSmoothCaret(false);
+                }}
+                onKeyUp={(e) => {
+                  setCaretPos(e.currentTarget.selectionStart ?? draft.length);
+                  syncSmoothCaret(false);
+                }}
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  const grew = nextVal.length > lastDraftLenRef.current;
+                  lastDraftLenRef.current = nextVal.length;
+                  setDraft(nextVal);
+                  setCaretPos(e.target.selectionStart ?? nextVal.length);
+                  setSlashMenuDismissed(false);
+                  setMentionMenuDismissed(false);
+                  syncTextareaHeight(e.target);
+                  triggerTypingPulse();
+                  syncSmoothCaret(grew);
+                }}
+                onKeyDown={(e) => {
+                  if (activeMentionMatch && mentionCandidates.length > 0) {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setMentionSelectedIndex((prev) => (prev + 1) % mentionCandidates.length);
+                      return;
+                    }
+                    if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setMentionSelectedIndex(
+                        (prev) => (prev - 1 + mentionCandidates.length) % mentionCandidates.length
+                      );
+                      return;
+                    }
+                    if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                      e.preventDefault();
+                      const picked =
+                        mentionCandidates[mentionSelectedIndex] || mentionCandidates[0];
+                      if (picked) applyMentionCandidate(picked);
+                      return;
+                    }
+                  }
+                  if (isSlashQueryActive && activeSlashMacros.length > 0) {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setSlashSelectedIndex((prev) => (prev + 1) % activeSlashMacros.length);
+                      return;
+                    }
+                    if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setSlashSelectedIndex(
+                        (prev) => (prev - 1 + activeSlashMacros.length) % activeSlashMacros.length
+                      );
+                      return;
+                    }
+                    if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                      e.preventDefault();
+                      const picked = activeSlashMacros[slashSelectedIndex] || activeSlashMacros[0];
+                      if (picked) applySelectedMacro(picked);
+                      return;
+                    }
+                  }
+                  if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
-                    setSlashSelectedIndex((prev) => (prev + 1) % activeSlashMacros.length);
-                    return;
+                    void handleSubmit();
+                  } else if (e.key === 'Escape') {
+                    if (activeMentionMatch) {
+                      setMentionMenuDismissed(true);
+                    } else if (isSlashQueryActive) {
+                      setSlashMenuDismissed(true);
+                    } else {
+                      onCancelReply();
+                    }
+                    setShowAttachMenu(false);
+                    setShowEmojiPicker(false);
                   }
-                  if (e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    setSlashSelectedIndex(
-                      (prev) => (prev - 1 + activeSlashMacros.length) % activeSlashMacros.length
-                    );
-                    return;
-                  }
-                  if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
-                    e.preventDefault();
-                    const picked = activeSlashMacros[slashSelectedIndex] || activeSlashMacros[0];
-                    if (picked) applySelectedMacro(picked);
-                    return;
-                  }
-                }
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  void handleSubmit();
-                } else if (e.key === 'Escape') {
-                  if (activeMentionMatch) {
-                    setMentionMenuDismissed(true);
-                  } else if (isSlashQueryActive) {
-                    setSlashMenuDismissed(true);
-                  } else {
-                    onCancelReply();
-                  }
-                  setShowAttachMenu(false);
-                  setShowEmojiPicker(false);
-                }
-              }}
-            />
+                }}
+              />
+            </div>
 
             {canSend ? (
               <Button
