@@ -10,7 +10,7 @@ import { Label } from './ui/label';
 import { Progress } from './ui/progress';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { useToast } from '../hooks/use-toast';
-import { Upload, Calendar, Layers } from 'lucide-react';
+import { Upload, Calendar, Layers } from '@/components/icons';
 import { compressImage } from '../utils/compressImage';
 
 interface SeriesItem {

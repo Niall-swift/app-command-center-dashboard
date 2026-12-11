@@ -56,7 +56,7 @@ import {
   Check,
   X,
   UserPlus,
-} from 'lucide-react';
+} from '@/components/icons';
 import { ispfyService } from '@/services/ispfy/ispfyService';
 import { whapiService } from '@/services/whapi/whapiService';
 import { sendInvoicePdfToWhatsApp } from '@/utils/invoicePdfGenerator';

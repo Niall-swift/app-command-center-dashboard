@@ -15,7 +15,7 @@ import {
   TrendingUp,
   UserMinus,
   UserPlus,
-} from 'lucide-react';
+} from '@/components/icons';
 import {
   collection,
   doc,

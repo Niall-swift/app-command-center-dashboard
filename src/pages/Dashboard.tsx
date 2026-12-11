@@ -75,7 +75,7 @@ import {
   Users,
   Wifi,
   WifiOff,
-} from 'lucide-react';
+} from '@/components/icons';
 import {
   collection,
   doc,

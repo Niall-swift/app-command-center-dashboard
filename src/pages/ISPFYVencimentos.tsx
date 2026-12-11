@@ -22,7 +22,7 @@ import {
   CheckSquare,
   Square,
   Download,
-} from 'lucide-react';
+} from '@/components/icons';
 import PageTransition from '@/components/PageTransition';
 import { ispfyService } from '@/services/ispfy/ispfyService';
 import type { ISPFYClienteData, ISPFYContratoData } from '@/types/ispfy';

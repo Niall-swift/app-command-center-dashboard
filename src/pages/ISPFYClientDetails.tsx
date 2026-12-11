@@ -1,7 +1,7 @@
 import React from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
-import { ChevronLeft, Database } from 'lucide-react';
+import { ChevronLeft, Database } from '@/components/icons';
 import PageTransition from '@/components/PageTransition';
 import { ISPFYClientDashboard } from '@/components/ispfy/ISPFYClientDashboard';
 

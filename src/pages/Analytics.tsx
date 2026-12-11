@@ -31,7 +31,7 @@ import {
   MapPin, 
   AlertCircle,
   HelpCircle
-} from 'lucide-react';
+} from '@/components/icons';
 import { motion, AnimatePresence } from 'framer-motion';
 
 interface AppStats {

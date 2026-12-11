@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Settings2, Plus, Trash2, MessageSquare, UserPlus, Bot, Power } from 'lucide-react';
+import { Settings2, Plus, Trash2, MessageSquare, UserPlus, Bot, Power } from '@/components/icons';
 import { motion, AnimatePresence } from 'framer-motion';
 import PageTransition from '@/components/PageTransition';
 import { OperatorAccessManager } from '@/components/settings/OperatorAccessManager';
@@ -20,7 +20,7 @@ import { ISPFYClienteData, ISPFYContratoData, ISPFYFaturaData } from '@/types/is
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { toast } from 'sonner';
 import { formatDate } from '@/utils/date';
-import { Loader2, Building2, User, RefreshCcw, ArrowRightLeft, AlertTriangle, CheckCircle2, ShieldCheck, Users, FileText, Youtube, Pin, Send, Maximize2, Minimize2, Radio } from 'lucide-react';
+import { Loader2, Building2, User, RefreshCcw, ArrowRightLeft, AlertTriangle, CheckCircle2, ShieldCheck, Users, FileText, Youtube, Pin, Send, Maximize2, Minimize2, Radio } from '@/components/icons';
 
 interface Filial {
   id: string;

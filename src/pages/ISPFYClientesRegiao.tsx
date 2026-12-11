@@ -53,7 +53,7 @@ import {
   VolumeX,
   Wifi,
   WifiOff,
-} from 'lucide-react';
+} from '@/components/icons';
 import PageTransition from '@/components/PageTransition';
 import { useNetworkMonitor } from '@/contexts/NetworkMonitorContext';
 import {

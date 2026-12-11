@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useToast } from '@/components/ui/use-toast';
-import { Download, Loader2, FileSpreadsheet, Info, Eye, Table as TableIcon, RefreshCw } from 'lucide-react';
+import { Download, Loader2, FileSpreadsheet, Info, Eye, Table as TableIcon, RefreshCw } from '@/components/icons';
 import ispfyService from '@/services/ispfy/ispfyService';
 import { ISPFYClienteData, ISPFYContratoData, ISPFYPlanoData } from '@/types/ispfy';
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";

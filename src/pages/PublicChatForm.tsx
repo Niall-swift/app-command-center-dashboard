@@ -17,7 +17,7 @@ import {
   ShieldCheck,
   UserCheck,
   Wifi,
-} from 'lucide-react';
+} from '@/components/icons';
 import {
   addDoc,
   arrayUnion,

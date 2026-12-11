@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { MessageCircle, ExternalLink, AlertTriangle, Send, Phone, Sparkles, Wand2, RefreshCcw } from 'lucide-react';
+import { MessageCircle, ExternalLink, AlertTriangle, Send, Phone, Sparkles, Wand2, RefreshCcw } from '@/components/icons';
 import { ispfyService } from '@/services/ispfy/ispfyService';
 import { whapiService } from '@/services/whapi/whapiService';
 import { generateIndividualDebtMessage } from '@/services/gemini/geminiService';

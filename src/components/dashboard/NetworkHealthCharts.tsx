@@ -30,7 +30,7 @@ import {
   Users,
   Wifi,
   WifiOff,
-} from 'lucide-react';
+} from '@/components/icons';
 import type { ISPFYClientsByRegionResult } from '@/types/ispfy';
 
 export interface PropsGraficosSaudeRede {

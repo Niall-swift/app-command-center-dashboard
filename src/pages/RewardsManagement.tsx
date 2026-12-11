@@ -3,7 +3,7 @@ import PageTransition from '@/components/PageTransition';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Plus, Edit, Trash2, Power, Gift, Search, Package } from 'lucide-react';
+import { Plus, Edit, Trash2, Power, Gift, Search, Package } from '@/components/icons';
 import {
   Dialog,
   DialogContent,

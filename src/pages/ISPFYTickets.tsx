@@ -20,7 +20,7 @@ import {
   Send,
   ClipboardList,
   Calendar,
-} from 'lucide-react';
+} from '@/components/icons';
 import {
   Select,
   SelectContent,

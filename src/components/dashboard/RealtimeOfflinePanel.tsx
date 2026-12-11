@@ -24,7 +24,7 @@ import {
   Volume2,
   VolumeX,
   WifiOff,
-} from 'lucide-react';
+} from '@/components/icons';
 import { useNetworkMonitor } from '@/contexts/NetworkMonitorContext';
 import { useQuickClientDrawer } from '@/contexts/QuickClientDrawerContext';
 import { abrirConversaWhatsApp } from '@/lib/utils';

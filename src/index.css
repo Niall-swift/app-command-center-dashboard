@@ -1061,3 +1061,17 @@ html[data-lean-mode="true"] .kpi-card:hover {
   transform: none !important;
   box-shadow: 0 4px 12px -6px rgba(15, 23, 42, 0.14) !important;
 }
+
+/* ─── Cursor Personalizável (apenas em desktop com mouse fino) ─────────────── */
+
+@media (hover: hover) and (pointer: fine) {
+  html[data-custom-cursor-active="true"],
+  html[data-custom-cursor-active="true"] * {
+    cursor: none !important;
+  }
+
+  html[data-custom-cursor-active="true"] iframe,
+  html[data-custom-cursor-active="true"] [data-native-cursor="true"] {
+    cursor: auto !important;
+  }
+}

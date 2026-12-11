@@ -9,7 +9,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { LogIn } from 'lucide-react';
+import { LogIn } from '@/components/icons';
 
 interface SessionExpiredModalProps {
   isOpen: boolean;

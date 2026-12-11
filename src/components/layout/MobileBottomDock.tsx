@@ -1,6 +1,6 @@
 import React from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Home, MapPin, MessageSquare, Radar, Search } from 'lucide-react';
+import { Home, MapPin, MessageSquare, Radar, Search } from '@/components/icons';
 import { useNetworkMonitor } from '@/contexts/NetworkMonitorContext';
 import { useChatNotifications } from '@/contexts/ChatNotificationContext';
 import { useAuth } from '@/contexts/AuthContext';

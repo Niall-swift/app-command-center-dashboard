@@ -9,7 +9,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
-import { User, Mail, Phone, CreditCard, MapPin, MessageCircle, X, Gift } from 'lucide-react';
+import { User, Mail, Phone, CreditCard, MapPin, MessageCircle, X, Gift } from '@/components/icons';
 import type { Client } from '@/types/dashboard';
 import { doc, updateDoc } from 'firebase/firestore';
 import { db } from '@/config/firebase';

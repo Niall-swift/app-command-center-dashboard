@@ -26,7 +26,7 @@ import {
   resolveOsOperatorName,
 } from '@/services/dailyOSService';
 import { toast } from 'sonner';
-import { Clock, Loader2, PlusCircle, User } from 'lucide-react';
+import { Clock, Loader2, PlusCircle, User } from '@/components/icons';
 
 interface NewTicketFormProps {
   idCliente: string;

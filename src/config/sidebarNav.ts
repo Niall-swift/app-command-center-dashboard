@@ -31,7 +31,7 @@ import {
   Users,
   Wallet,
   Wrench,
-} from 'lucide-react';
+} from '@/components/icons';
 
 export interface SidebarNavItem {
   title: string;

@@ -1,6 +1,6 @@
 import React from 'react';
 import * as TooltipPrimitive from '@radix-ui/react-tooltip';
-import { HelpCircle } from 'lucide-react';
+import { HelpCircle } from '@/components/icons';
 import { cn } from '@/lib/utils';
 import type { StatusHelpInfo, StatusHelpSeverity } from '@/utils/connectionStatusMeta';
 

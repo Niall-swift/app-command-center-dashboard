@@ -1,7 +1,7 @@
 import React from 'react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { Calendar, User, AlertCircle } from 'lucide-react';
+import { Calendar, User, AlertCircle } from '@/components/icons';
 import { ISPFYTicketData } from '@/types/ispfy';
 import { extractOpenedByFromText } from '@/services/dailyOSService';
 import { format, formatDistanceToNow } from 'date-fns';

@@ -33,7 +33,7 @@ import {
   Wifi,
   WifiOff,
   Wrench,
-} from 'lucide-react';
+} from '@/components/icons';
 import {
   CommandDialog,
   CommandEmpty,

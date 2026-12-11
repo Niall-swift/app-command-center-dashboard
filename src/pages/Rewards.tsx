@@ -3,7 +3,7 @@ import PageTransition from '@/components/PageTransition';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Trophy, Gift, History, Star, ArrowRight, Loader2, Sparkles } from 'lucide-react';
+import { Trophy, Gift, History, Star, ArrowRight, Loader2, Sparkles } from '@/components/icons';
 import { useAuth } from '@/contexts/AuthContext';
 import { rewardsService } from '@/services/rewardsService';
 import { pointsService } from '@/services/pointsService';

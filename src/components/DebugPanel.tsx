@@ -3,7 +3,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
-import { Bug, Volume2, Bell, Eye, EyeOff } from "lucide-react";
+import { Bug, Volume2, Bell, Eye, EyeOff } from "@/components/icons";
 import { Client, Message } from "@/types/dashboard";
 
 interface DebugPanelProps {

@@ -20,7 +20,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
-import { CheckCircle2, Info, Loader2, MapPin, Search, Ticket, UserPlus, Wifi } from 'lucide-react';
+import { CheckCircle2, Info, Loader2, MapPin, Search, Ticket, UserPlus, Wifi } from '@/components/icons';
 import { toast } from 'sonner';
 import { ispfyService } from '@/services/ispfy/ispfyService';
 import { isValidCpfOrCnpj } from '@/utils/cpfCnpjValidator';

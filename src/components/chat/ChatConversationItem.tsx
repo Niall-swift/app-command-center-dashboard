@@ -1,6 +1,6 @@
 import React from 'react';
 import { format, isToday } from 'date-fns';
-import { Bot, Users } from 'lucide-react';
+import { Bot, Users } from '@/components/icons';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { getChatTagMeta, normalizeChatTags } from '@/config/chatTags';

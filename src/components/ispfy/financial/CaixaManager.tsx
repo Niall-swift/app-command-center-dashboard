@@ -1,5 +1,5 @@
 import React from 'react';
-import { ExternalLink, Landmark, Layers, Wallet } from 'lucide-react';
+import { ExternalLink, Landmark, Layers, Wallet } from '@/components/icons';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';

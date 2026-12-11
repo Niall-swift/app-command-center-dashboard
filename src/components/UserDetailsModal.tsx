@@ -8,7 +8,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
-import { User, Mail, Phone, CreditCard, MapPin, Home } from 'lucide-react';
+import { User, Mail, Phone, CreditCard, MapPin, Home } from '@/components/icons';
 import type { UserDetails } from '@/types/dashboard';
 
 interface UserDetailsModalProps {

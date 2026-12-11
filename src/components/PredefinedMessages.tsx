@@ -2,7 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { MessageSquare, Plus, Trash2, X, Check } from 'lucide-react';
+import { MessageSquare, Plus, Trash2, X, Check } from '@/components/icons';
 import { Input } from "@/components/ui/input";
 import { db } from "@/config/firebase";
 import {

@@ -20,7 +20,7 @@ import {
   User,
   Phone,
   AlertTriangle
-} from 'lucide-react';
+} from '@/components/icons';
 import { motion } from 'framer-motion';
 import PageTransition from '@/components/PageTransition';
 import { useAuth } from '@/contexts/AuthContext';

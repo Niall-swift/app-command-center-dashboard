@@ -12,7 +12,7 @@ import {
   MonitorDown,
   Palette,
   Compass,
-} from 'lucide-react';
+} from '@/components/icons';
 import { Button } from '@/components/ui/button';
 import { useLocation } from 'react-router-dom';
 import { GlobalNetworkAlertPill } from './GlobalNetworkAlertPill';

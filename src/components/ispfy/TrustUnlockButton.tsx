@@ -11,7 +11,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
-import { LockOpen, Loader2 } from 'lucide-react';
+import { LockOpen, Loader2 } from '@/components/icons';
 import { ispfyService } from '@/services/ispfy/ispfyService';
 import { toast } from 'sonner';
 

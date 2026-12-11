@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
-import { FileText, Wifi, WifiOff, AlertTriangle } from 'lucide-react';
+import { FileText, Wifi, WifiOff, AlertTriangle } from '@/components/icons';
 import { ispfyService } from '@/services/ispfy/ispfyService';
 import { ISPFYContratoData } from '@/types/ispfy';
 import { TrustUnlockButton } from './TrustUnlockButton';

@@ -20,7 +20,7 @@ import {
   Loader2,
   MessageSquareText,
   Send,
-} from 'lucide-react';
+} from '@/components/icons';
 import { doc, setDoc } from 'firebase/firestore';
 import { db } from '@/config/firebase';
 import { toast } from 'sonner';

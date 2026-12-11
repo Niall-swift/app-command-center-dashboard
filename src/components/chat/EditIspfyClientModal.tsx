@@ -25,7 +25,7 @@ import {
   Search,
   UserCog,
   UserPlus,
-} from 'lucide-react';
+} from '@/components/icons';
 
 interface EditIspfyClientModalProps {
   open: boolean;

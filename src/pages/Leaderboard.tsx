@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import PageTransition from '@/components/PageTransition';
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
-import { Trophy, Medal, Star, Crown } from 'lucide-react';
+import { Trophy, Medal, Star, Crown } from '@/components/icons';
 import { useAuth } from '@/contexts/AuthContext';
 import { leaderboardService, LeaderboardEntry } from '@/services/leaderboardService';
 import { motion } from 'framer-motion';

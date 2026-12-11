@@ -19,7 +19,7 @@ import {
   FileText, 
   Settings2,
   ListFilter
-} from 'lucide-react';
+} from '@/components/icons';
 import PageTransition from '@/components/PageTransition';
 import { ispfyService } from '@/services/ispfy/ispfyService';
 import { ISPFYClienteData } from '@/types/ispfy';

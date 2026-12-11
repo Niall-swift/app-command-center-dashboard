@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence } from 'framer-motion';
-import { Lock, LogOut, ShieldAlert, ArrowRight, RefreshCw } from 'lucide-react';
+import { Lock, LogOut, ShieldAlert, ArrowRight, RefreshCw } from '@/components/icons';
 import { useAuth } from '@/contexts/AuthContext';
 import { Ps5UserSplashScreen } from './Ps5UserSplashScreen';
 

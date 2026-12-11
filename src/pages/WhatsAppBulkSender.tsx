@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import { Send, Users, AlertCircle, CheckCircle, Clock, Database, Search, Flame, PlayCircle } from 'lucide-react';
+import { Send, Users, AlertCircle, CheckCircle, Clock, Database, Search, Flame, PlayCircle } from '@/components/icons';
 import { generateAIBillingMessage, generateAIBlockedMessage } from '@/services/gemini/geminiService';
 import { Switch } from '@/components/ui/switch';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';

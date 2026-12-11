@@ -22,7 +22,7 @@ import {
   WifiOff,
   X,
   Zap,
-} from 'lucide-react';
+} from '@/components/icons';
 import { doc, setDoc } from 'firebase/firestore';
 import { db } from '@/config/firebase';
 import {

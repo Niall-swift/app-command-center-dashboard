@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useCallback, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Ticket } from 'lucide-react';
+import { Ticket } from '@/components/icons';
 import { useActiveChatClient } from '@/contexts/ActiveChatClientContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { useUiPreferences } from '@/contexts/UiPreferencesContext';

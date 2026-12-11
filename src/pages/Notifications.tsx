@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Bell, Send, Zap, Users, User, Clock, CheckCircle2 } from "lucide-react";
+import { Bell, Send, Zap, Users, User, Clock, CheckCircle2 } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import {
   Form,

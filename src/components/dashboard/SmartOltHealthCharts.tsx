@@ -35,7 +35,7 @@ import {
   Signal,
   Thermometer,
   Zap,
-} from 'lucide-react';
+} from '@/components/icons';
 import { smartOltService } from '@/services/smartolt/smartOltService';
 import type { SmartOltOnuTypeSpec, SmartOltOpticalRadarResponse } from '@/types/smartOlt';
 

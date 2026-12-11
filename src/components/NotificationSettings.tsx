@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
-import { Bell, BellOff, Volume2, VolumeX, Settings } from "lucide-react";
+import { Bell, BellOff, Volume2, VolumeX, Settings } from "@/components/icons";
 import { motion } from "framer-motion";
 
 interface NotificationSettingsProps {

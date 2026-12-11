@@ -16,7 +16,7 @@ import {
   Gift,
   Trophy,
   Trash2
-} from 'lucide-react';
+} from '@/components/icons';
 import {
   Dialog,
   DialogContent,

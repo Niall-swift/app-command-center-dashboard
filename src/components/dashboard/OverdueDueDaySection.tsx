@@ -36,7 +36,7 @@ import {
   RefreshCw,
   Search,
   Users,
-} from 'lucide-react';
+} from '@/components/icons';
 import type {
   ISPFYOverdueAnalyticsResult,
   ISPFYOverdueDueDayGroup,

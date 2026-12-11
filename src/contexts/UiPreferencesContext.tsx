@@ -38,6 +38,9 @@ export type SidebarWidthMode = 'compact' | 'default' | 'wide';
 export type SidebarCollapseMode = 'icon' | 'offcanvas';
 export type SidebarItemDensity = 'compact' | 'comfortable';
 export type HeaderStyleMode = 'modern' | 'glass' | 'floating' | 'minimal';
+export type CursorStyleMode = 'system' | 'halo' | 'arrow' | 'spotlight' | 'crosshair' | 'retro';
+export type CursorSizeMode = 'sm' | 'md' | 'lg';
+export type CursorColorMode = 'accent' | 'custom';
 
 export const SIDEBAR_WIDTH_VALUES: Record<SidebarWidthMode, string> = {
   compact: '14.5rem',
@@ -166,6 +169,12 @@ export interface UiPreferences {
   sidebarFlatList: boolean;
   sidebarHideUserCard: boolean;
   hiddenSidebarGroups: string[];
+  cursorStyle: CursorStyleMode;
+  cursorSize: CursorSizeMode;
+  cursorColorMode: CursorColorMode;
+  cursorCustomColor: string;
+  cursorClickEffect: boolean;
+  cursorTrail: boolean;
 }
 
 export interface AccentPresetConfig {
@@ -376,6 +385,12 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   sidebarFlatList: false,
   sidebarHideUserCard: false,
   hiddenSidebarGroups: [],
+  cursorStyle: 'system',
+  cursorSize: 'md',
+  cursorColorMode: 'accent',
+  cursorCustomColor: '#3B82F6',
+  cursorClickEffect: true,
+  cursorTrail: true,
 };
 
 const STORAGE_PREFIX = 'avl_ui_preferences_v1_';
@@ -455,6 +470,16 @@ const VALID_SIDEBAR_WIDTHS = new Set<SidebarWidthMode>(['compact', 'default', 'w
 const VALID_SIDEBAR_COLLAPSE = new Set<SidebarCollapseMode>(['icon', 'offcanvas']);
 const VALID_SIDEBAR_DENSITIES = new Set<SidebarItemDensity>(['compact', 'comfortable']);
 const VALID_HEADER_STYLES = new Set<HeaderStyleMode>(['modern', 'glass', 'floating', 'minimal']);
+const VALID_CURSOR_STYLES = new Set<CursorStyleMode>([
+  'system',
+  'halo',
+  'arrow',
+  'spotlight',
+  'crosshair',
+  'retro',
+]);
+const VALID_CURSOR_SIZES = new Set<CursorSizeMode>(['sm', 'md', 'lg']);
+const VALID_CURSOR_COLOR_MODES = new Set<CursorColorMode>(['accent', 'custom']);
 const VALID_GROUP_IDS = new Set(['noc', 'atendimento', 'ispfy_financeiro', 'engajamento', 'sistema']);
 
 function clampPercent(val: unknown, fallback: number): number {
@@ -667,6 +692,30 @@ function sanitizePreferences(raw: unknown): UiPreferences {
           )
         )
       : DEFAULT_UI_PREFERENCES.hiddenSidebarGroups,
+    cursorStyle:
+      typeof obj.cursorStyle === 'string' &&
+      VALID_CURSOR_STYLES.has(obj.cursorStyle as CursorStyleMode)
+        ? (obj.cursorStyle as CursorStyleMode)
+        : DEFAULT_UI_PREFERENCES.cursorStyle,
+    cursorSize:
+      typeof obj.cursorSize === 'string' && VALID_CURSOR_SIZES.has(obj.cursorSize as CursorSizeMode)
+        ? (obj.cursorSize as CursorSizeMode)
+        : DEFAULT_UI_PREFERENCES.cursorSize,
+    cursorColorMode:
+      typeof obj.cursorColorMode === 'string' &&
+      VALID_CURSOR_COLOR_MODES.has(obj.cursorColorMode as CursorColorMode)
+        ? (obj.cursorColorMode as CursorColorMode)
+        : DEFAULT_UI_PREFERENCES.cursorColorMode,
+    cursorCustomColor: normalizeHexColor(
+      obj.cursorCustomColor,
+      DEFAULT_UI_PREFERENCES.cursorCustomColor
+    ),
+    cursorClickEffect:
+      typeof obj.cursorClickEffect === 'boolean'
+        ? obj.cursorClickEffect
+        : DEFAULT_UI_PREFERENCES.cursorClickEffect,
+    cursorTrail:
+      typeof obj.cursorTrail === 'boolean' ? obj.cursorTrail : DEFAULT_UI_PREFERENCES.cursorTrail,
   };
 }
 
@@ -780,6 +829,7 @@ export const UiPreferencesProvider: React.FC<{ children: React.ReactNode }> = ({
     root.dataset.sidebarStyle = preferences.sidebarStyle;
     root.dataset.headerStyle = preferences.headerStyle;
     root.dataset.leanMode = preferences.leanMode ? 'true' : 'false';
+    root.dataset.cursorStyle = preferences.cursorStyle;
 
     syncRuntimeSoundSettings({
       errorSound: preferences.errorSound,

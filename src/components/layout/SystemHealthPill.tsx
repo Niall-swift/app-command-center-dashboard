@@ -24,7 +24,7 @@ import {
   VolumeX,
   Wifi,
   WifiOff,
-} from 'lucide-react';
+} from '@/components/icons';
 import { toast } from 'sonner';
 import { db } from '@/config/firebase';
 import { whapiService } from '@/services/whapi/whapiService';

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Delete, Grid3X3, Loader2, LogOut, X } from 'lucide-react';
+import { Delete, Grid3X3, Loader2, LogOut, X } from '@/components/icons';
 import type { PanelUserRole } from '@/config/permissions';
 import type { VerifyPinResponse } from '@/services/panelUsersService';
 import {

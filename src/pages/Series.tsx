@@ -9,7 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
 import { Label } from '../components/ui/label';
 import { Progress } from '../components/ui/progress';
 import { useToast } from '../hooks/use-toast';
-import { Upload, Play, Trash2, Plus, ChevronDown, ChevronRight, Edit } from 'lucide-react';
+import { Upload, Play, Trash2, Plus, ChevronDown, ChevronRight, Edit } from '@/components/icons';
 import { compressImage } from '../utils/compressImage';
 import { compressVideo } from '../utils/compressVideo';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '../components/ui/accordion';

@@ -10,7 +10,7 @@ import { Label } from './ui/label';
 import { Progress } from './ui/progress';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { useToast } from '../hooks/use-toast';
-import { Upload, Play, Calendar, Clock } from 'lucide-react';
+import { Upload, Play, Calendar, Clock } from '@/components/icons';
 
 interface Episode {
   episodeNumber: number;

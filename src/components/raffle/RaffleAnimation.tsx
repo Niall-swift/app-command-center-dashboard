@@ -2,7 +2,7 @@
 import React from 'react';
 import { Card, CardContent } from "@/components/ui/card";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
-import { Trophy, Sparkles, Star } from 'lucide-react';
+import { Trophy, Sparkles, Star } from '@/components/icons';
 import { motion, AnimatePresence } from 'framer-motion';
 import type { Client } from '@/types/dashboard';
 

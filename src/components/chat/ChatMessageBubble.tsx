@@ -1,7 +1,7 @@
 import React from 'react';
 import { format, isToday, isYesterday } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
-import { Reply } from 'lucide-react';
+import { Reply } from '@/components/icons';
 import type { Message } from '@/types/dashboard';
 import { ChatMessageContent } from './ChatMessageContent';
 

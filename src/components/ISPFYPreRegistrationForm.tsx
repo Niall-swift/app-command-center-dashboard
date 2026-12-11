@@ -30,7 +30,7 @@ import {
   FormMessage,
 } from '@/components/ui/form';
 import { useToast } from '@/hooks/use-toast';
-import { Loader2, UserPlus, Wifi, Sparkles } from 'lucide-react';
+import { Loader2, UserPlus, Wifi, Sparkles } from '@/components/icons';
 import { motion } from 'framer-motion';
 import { ispfyService } from '@/services/ispfy/ispfyService';
 import type { UserDetails } from '@/types/dashboard';

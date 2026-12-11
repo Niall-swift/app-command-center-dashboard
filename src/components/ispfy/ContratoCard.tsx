@@ -1,7 +1,7 @@
 import React from 'react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { Calendar, DollarSign, Wifi, ArrowUpDown } from 'lucide-react';
+import { Calendar, DollarSign, Wifi, ArrowUpDown } from '@/components/icons';
 import { ISPFYContratoData } from '@/types/ispfy';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';

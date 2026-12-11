@@ -27,7 +27,7 @@ import {
   Calendar,
   AlertCircle,
   HelpCircle
-} from 'lucide-react';
+} from '@/components/icons';
 import { motion, AnimatePresence } from 'framer-motion';
 import { isValidCpfOrCnpj } from '@/utils/cpfCnpjValidator';
 

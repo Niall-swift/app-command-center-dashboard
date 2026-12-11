@@ -18,7 +18,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { AlertCircle, CheckCircle2, ExternalLink, Loader2, ShieldAlert } from 'lucide-react';
+import { AlertCircle, CheckCircle2, ExternalLink, Loader2, ShieldAlert } from '@/components/icons';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 import { ispfyService } from '@/services/ispfy/ispfyService';

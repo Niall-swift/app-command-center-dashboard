@@ -5,7 +5,7 @@ import {
   ChevronLeft, ChevronRight, Search, Layers, Signal as SignalIcon,
   Server, Users, Home, Wifi, WifiOff, Circle, Zap, RefreshCw, Eye, EyeOff,
   MapPin, Radio, AlertTriangle
-} from 'lucide-react';
+} from '@/components/icons';
 import { useToast } from '@/hooks/use-toast';
 import { db } from '@/config/firebase';
 import { collection, onSnapshot } from 'firebase/firestore';

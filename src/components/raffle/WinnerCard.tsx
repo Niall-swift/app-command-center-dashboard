@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Download, X, MessageCircle, Loader2 } from 'lucide-react';
+import { Download, X, MessageCircle, Loader2 } from '@/components/icons';
 import { motion, AnimatePresence } from 'framer-motion';
 import type { Client } from '@/types/dashboard';
 import { whapiService } from '@/services/whapi/whapiService';

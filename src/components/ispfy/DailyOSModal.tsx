@@ -24,7 +24,7 @@ import {
   MapPin,
   CheckCircle2,
   User,
-} from 'lucide-react';
+} from '@/components/icons';
 import type { DailyOSOrder } from '@/types/ispfy';
 import { whapiService, DEFAULT_AVL_WHATSAPP_GROUPS } from '@/services/whapi/whapiService';
 import {

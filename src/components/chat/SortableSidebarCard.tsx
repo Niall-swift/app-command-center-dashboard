@@ -14,7 +14,7 @@ import {
   Tag,
   User,
   UserCheck,
-} from 'lucide-react';
+} from '@/components/icons';
 import { Button } from '@/components/ui/button';
 import {
   CHAT_SIDEBAR_WIDGETS,

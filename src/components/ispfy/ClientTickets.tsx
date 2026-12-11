@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
-import { MessageSquare, Calendar, User, AlertCircle, CheckCircle2, Clock } from 'lucide-react';
+import { MessageSquare, Calendar, User, AlertCircle, CheckCircle2, Clock } from '@/components/icons';
 import { ispfyService } from '@/services/ispfy/ispfyService';
 import { ISPFYTicketData } from '@/types/ispfy';
 import { format } from 'date-fns';

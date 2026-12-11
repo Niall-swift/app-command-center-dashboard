@@ -4,7 +4,7 @@ import { db } from '@/config/firebase';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Play, Users, Eye, Film, Tv, Search, Calendar, Star, Activity } from 'lucide-react';
+import { Play, Users, Eye, Film, Tv, Search, Calendar, Star, Activity } from '@/components/icons';
 
 interface ActiveWatcher {
   id: string;

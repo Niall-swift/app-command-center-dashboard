@@ -1,5 +1,5 @@
 import React from 'react';
-import { FileText, Film, Music, X, Loader2 } from 'lucide-react';
+import { FileText, Film, Music, X, Loader2 } from '@/components/icons';
 import { Button } from '@/components/ui/button';
 
 export interface StagedMediaFile {

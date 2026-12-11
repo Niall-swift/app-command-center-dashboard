@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Gift, Trophy, Sparkles, Send, CheckCircle, AlertCircle, Clock, Plus, Trash2, Calendar, DollarSign, Lock } from 'lucide-react';
+import { Gift, Trophy, Sparkles, Send, CheckCircle, AlertCircle, Clock, Plus, Trash2, Calendar, DollarSign, Lock } from '@/components/icons';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Dialog,

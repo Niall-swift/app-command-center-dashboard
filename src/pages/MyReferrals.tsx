@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import PageTransition from '@/components/PageTransition';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Copy, Share2, Users, UserPlus, Gift } from 'lucide-react';
+import { Copy, Share2, Users, UserPlus, Gift } from '@/components/icons';
 import { useAuth } from '@/contexts/AuthContext';
 import { referralService } from '@/services/referralService';
 import { useToast } from '@/hooks/use-toast';

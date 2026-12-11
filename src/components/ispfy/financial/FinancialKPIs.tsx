@@ -1,7 +1,7 @@
 import React from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { DollarSign, AlertCircle, TrendingUp, Calendar } from 'lucide-react';
+import { DollarSign, AlertCircle, TrendingUp, Calendar } from '@/components/icons';
 import { Skeleton } from '@/components/ui/skeleton';
 
 interface FinancialKPIsProps {

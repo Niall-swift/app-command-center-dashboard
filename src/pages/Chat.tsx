@@ -40,7 +40,7 @@ import {
   Minimize2,
   Mic,
   MoreVertical,
-} from 'lucide-react';
+} from '@/components/icons';
 import { motion, AnimatePresence } from 'framer-motion';
 import PredefinedMessages from '@/components/PredefinedMessages';
 import AttendantCard from '@/components/AttendantCard';

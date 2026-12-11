@@ -28,7 +28,7 @@ import {
   Terminal,
   UserCheck,
   Zap,
-} from 'lucide-react';
+} from '@/components/icons';
 import { toast } from 'sonner';
 import PageTransition from '@/components/PageTransition';
 import { Badge } from '@/components/ui/badge';

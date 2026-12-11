@@ -31,7 +31,7 @@ import {
   Wifi,
   WifiOff,
   Zap,
-} from 'lucide-react';
+} from '@/components/icons';
 import {
   Area,
   AreaChart,

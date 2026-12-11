@@ -4,7 +4,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useAuth } from '@/contexts/AuthContext';
-import { Mail, Lock, Chrome, Eye, EyeOff, ShieldCheck, Loader2 } from 'lucide-react';
+import { Mail, Lock, Chrome, Eye, EyeOff, ShieldCheck, Loader2 } from '@/components/icons';
 import { useToast } from '@/components/ui/use-toast';
 
 function translateFirebaseAuthError(error: unknown): string {

@@ -64,7 +64,7 @@ import {
   Sparkles,
   Wand2,
   Key
-} from 'lucide-react';
+} from '@/components/icons';
 import { motion, AnimatePresence } from 'framer-motion';
 
 export interface PaidRaffleSecret {

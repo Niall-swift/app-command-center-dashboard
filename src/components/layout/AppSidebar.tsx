@@ -15,7 +15,7 @@ import {
   Star,
   X,
   Zap,
-} from 'lucide-react';
+} from '@/components/icons';
 import {
   Sidebar,
   SidebarContent,

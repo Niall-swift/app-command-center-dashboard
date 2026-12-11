@@ -62,7 +62,7 @@ import {
   Wifi,
   Pin,
   Clock,
-} from 'lucide-react';
+} from '@/components/icons';
 
 interface QuickOSModalProps {
   /** Se fornecido, pula direto para o passo 2 (dados da O.S.) */

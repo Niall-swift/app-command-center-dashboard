@@ -16,7 +16,7 @@ import {
   Lock,
   Globe,
   Clock
-} from 'lucide-react';
+} from '@/components/icons';
 import { ispfyService } from '@/services/ispfy/ispfyService';
 import { ISPFYLoginData } from '@/types/ispfy';
 import { toast } from 'sonner';

@@ -26,7 +26,7 @@ import {
   Sun,
   Volume2,
   VolumeX,
-} from 'lucide-react';
+} from '@/components/icons';
 import { toast } from 'sonner';
 import {
   Sheet,
@@ -53,6 +53,8 @@ import {
   type AccentPresetId,
   type AutoLockMinutes,
   type BuiltInAccentPresetId,
+  type CursorSizeMode,
+  type CursorStyleMode,
   type DensityMode,
   type FontScaleMode,
   type HeaderStyleMode,
@@ -845,6 +847,212 @@ export const PersonalizeStudioSheet: React.FC<PersonalizeStudioSheetProps> = ({
                   ))}
                 </div>
               </div>
+            </section>
+
+            {/* 6. Cursor do Mouse Personalizável (Desktop) */}
+            <section className="space-y-3 pt-2 border-t border-border/60">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                  <MousePointerClick className="w-3.5 h-3.5 text-primary" />
+                  Cursor do Mouse
+                </p>
+                {preferences.cursorStyle !== 'system' && (
+                  <button
+                    type="button"
+                    onClick={() => updatePreferences({ cursorStyle: 'system' })}
+                    className="text-[10px] font-semibold text-primary hover:underline"
+                  >
+                    Usar padrão
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    { id: 'system', label: 'Padrão do Sistema', desc: 'Cursor nativo do SO' },
+                    { id: 'halo', label: 'Anel macOS', desc: 'Ponto + aro magnético' },
+                    { id: 'arrow', label: 'Seta AVL', desc: 'Ponteiro vetorial colorido' },
+                    { id: 'spotlight', label: 'Holo Neon', desc: 'Aura luminosa no ponteiro' },
+                    { id: 'crosshair', label: 'Mira NOC', desc: 'Retículo técnico de precisão' },
+                    { id: 'retro', label: 'Clássica Contrast', desc: 'Preto/branco alto contraste' },
+                  ] as Array<{ id: CursorStyleMode; label: string; desc: string }>
+                ).map((item) => {
+                  const active = preferences.cursorStyle === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => updatePreferences({ cursorStyle: item.id })}
+                      className={`p-2 rounded-xl border text-left transition-all ${
+                        active
+                          ? 'border-primary bg-primary/10 ring-1 ring-primary/30'
+                          : 'border-border/70 bg-background/60 hover:border-primary/40'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[11px] font-bold text-foreground">{item.label}</span>
+                        {active && <Check className="w-3 h-3 text-primary shrink-0" />}
+                      </div>
+                      <p className="text-[10px] text-muted-foreground mt-0.5 truncate">{item.desc}</p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {preferences.cursorStyle !== 'system' && (
+                <div className="space-y-3 rounded-xl border border-border/70 bg-background/50 p-3">
+                  {/* Tamanho do cursor */}
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-xs font-medium text-foreground">Tamanho</span>
+                    <div className="inline-flex p-0.5 rounded-lg bg-secondary/70 border border-border/60">
+                      {(
+                        [
+                          { id: 'sm', label: 'Compacto' },
+                          { id: 'md', label: 'Normal' },
+                          { id: 'lg', label: 'Grande' },
+                        ] as Array<{ id: CursorSizeMode; label: string }>
+                      ).map((sz) => (
+                        <button
+                          key={sz.id}
+                          type="button"
+                          onClick={() => updatePreferences({ cursorSize: sz.id })}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${
+                            preferences.cursorSize === sz.id
+                              ? 'bg-card text-foreground shadow-sm'
+                              : 'text-muted-foreground hover:text-foreground'
+                          }`}
+                        >
+                          {sz.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Cor do cursor */}
+                  {preferences.cursorStyle !== 'retro' && (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-foreground">Cor do ponteiro</span>
+                        <div className="inline-flex p-0.5 rounded-lg bg-secondary/70 border border-border/60">
+                          <button
+                            type="button"
+                            onClick={() => updatePreferences({ cursorColorMode: 'accent' })}
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-semibold transition-all ${
+                              preferences.cursorColorMode === 'accent'
+                                ? 'bg-card text-foreground shadow-sm'
+                                : 'text-muted-foreground hover:text-foreground'
+                            }`}
+                          >
+                            Cor do tema
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => updatePreferences({ cursorColorMode: 'custom' })}
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-semibold transition-all ${
+                              preferences.cursorColorMode === 'custom'
+                                ? 'bg-card text-foreground shadow-sm'
+                                : 'text-muted-foreground hover:text-foreground'
+                            }`}
+                          >
+                            Exclusiva
+                          </button>
+                        </div>
+                      </div>
+
+                      {preferences.cursorColorMode === 'custom' && (
+                        <div className="flex items-center gap-2 pt-0.5">
+                          <input
+                            type="color"
+                            aria-label="Escolher cor do cursor"
+                            value={normalizeHexColor(preferences.cursorCustomColor)}
+                            onChange={(e) =>
+                              updatePreferences({
+                                cursorColorMode: 'custom',
+                                cursorCustomColor: e.target.value.toUpperCase(),
+                              })
+                            }
+                            className="h-8 w-10 rounded-lg border border-border cursor-pointer bg-transparent p-0.5"
+                          />
+                          <Input
+                            value={preferences.cursorCustomColor}
+                            onChange={(e) => {
+                              const raw = e.target.value.trim();
+                              if (/^#?[0-9a-f]{0,6}$/i.test(raw)) {
+                                updatePreferences({
+                                  cursorColorMode: 'custom',
+                                  cursorCustomColor: raw.startsWith('#') ? raw : `#${raw}`,
+                                });
+                              }
+                            }}
+                            maxLength={7}
+                            className="h-8 w-24 font-mono text-xs uppercase"
+                            placeholder="#3B82F6"
+                          />
+                          <div className="flex items-center gap-1 ml-auto">
+                            {['#3B82F6', '#10B981', '#F43F5E', '#F59E0B', '#06B6D4'].map((hex) => (
+                              <button
+                                key={hex}
+                                type="button"
+                                aria-label={`Usar cor ${hex}`}
+                                onClick={() =>
+                                  updatePreferences({
+                                    cursorColorMode: 'custom',
+                                    cursorCustomColor: hex,
+                                  })
+                                }
+                                className="w-5 h-5 rounded-full border border-white/40 shadow-sm transition-transform hover:scale-110"
+                                style={{ backgroundColor: hex }}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Anel seguidor & Onda no clique */}
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-medium text-foreground">Anel / aura seguidora</p>
+                      <p className="text-[10px] text-muted-foreground">Acompanha o ponteiro com suavidade</p>
+                    </div>
+                    <Switch
+                      checked={preferences.cursorTrail}
+                      onCheckedChange={(checked) => updatePreferences({ cursorTrail: checked })}
+                      aria-label="Ativar anel seguidor do cursor"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-medium text-foreground">Efeito de onda ao clicar</p>
+                      <p className="text-[10px] text-muted-foreground">Pulso visual discreto nos cliques</p>
+                    </div>
+                    <Switch
+                      checked={preferences.cursorClickEffect}
+                      onCheckedChange={(checked) => updatePreferences({ cursorClickEffect: checked })}
+                      aria-label="Ativar efeito ao clicar com o cursor"
+                    />
+                  </div>
+
+                  {/* Mini área de teste imediato */}
+                  <div className="rounded-lg border border-dashed border-border/80 bg-muted/30 p-2.5 flex items-center justify-between gap-2">
+                    <span className="text-[10px] text-muted-foreground">
+                      Passe o mouse e clique para testar aqui
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => toast.success('Cursor personalizado ativo!')}
+                      className="h-7 px-2.5 text-[10px] font-semibold"
+                    >
+                      Testar clique
+                    </Button>
+                  </div>
+                </div>
+              )}
             </section>
               </>
             )}

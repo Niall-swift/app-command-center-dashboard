@@ -22,7 +22,7 @@ import {
   Trash2,
   UserPlus,
   X,
-} from 'lucide-react';
+} from '@/components/icons';
 import { format } from 'date-fns';
 import type { Message } from '@/types/dashboard';
 import { ChatAudioPlayer } from './ChatAudioPlayer';

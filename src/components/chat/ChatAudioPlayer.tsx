@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { Download, Pause, Play, Volume2, AlertCircle } from 'lucide-react';
+import { Download, Pause, Play, Volume2, AlertCircle } from '@/components/icons';
 import { Button } from '@/components/ui/button';
 
 interface ChatAudioPlayerProps {

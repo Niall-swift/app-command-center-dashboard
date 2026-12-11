@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useTheme } from 'next-themes';
-import { WifiOff, RefreshCw } from 'lucide-react';
+import { WifiOff, RefreshCw } from '@/components/icons';
 import { useChatNotifications } from '@/contexts/ChatNotificationContext';
 import { useNetworkMonitor } from '@/contexts/NetworkMonitorContext';
 import { toast } from 'sonner';

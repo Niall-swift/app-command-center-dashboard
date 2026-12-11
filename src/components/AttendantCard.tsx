@@ -4,7 +4,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { motion, AnimatePresence } from "framer-motion";
-import { Sun, Moon, Sunrise, Send, Settings, User, X, Check, Search, Users } from "lucide-react";
+import { Sun, Moon, Sunrise, Send, Settings, User, X, Check, Search, Users } from "@/components/icons";
 import { db } from "@/config/firebase";
 import { collection, query, where, onSnapshot } from "firebase/firestore";
 

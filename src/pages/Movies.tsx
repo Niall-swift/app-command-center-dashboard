@@ -9,7 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
 import { Label } from '../components/ui/label';
 import { Progress } from '../components/ui/progress';
 import { useToast } from '../hooks/use-toast';
-import { Upload, Play, Trash2, Edit } from 'lucide-react';
+import { Upload, Play, Trash2, Edit } from '@/components/icons';
 import {
   Dialog,
   DialogContent,

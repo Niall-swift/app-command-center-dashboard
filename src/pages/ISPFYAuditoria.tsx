@@ -49,7 +49,7 @@ import {
   UserMinus,
   UserPlus,
   Users,
-} from 'lucide-react';
+} from '@/components/icons';
 import PageTransition from '@/components/PageTransition';
 import { ispfyService } from '@/services/ispfy/ispfyService';
 import type {

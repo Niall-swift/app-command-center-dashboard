@@ -25,7 +25,7 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
-} from 'lucide-react';
+} from '@/components/icons';
 
 interface ChatWorkspaceCustomizerDialogProps {
   open: boolean;

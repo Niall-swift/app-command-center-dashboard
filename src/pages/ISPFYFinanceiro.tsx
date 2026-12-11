@@ -15,7 +15,7 @@ import {
   TrendingUp,
   Users,
   Wallet,
-} from 'lucide-react';
+} from '@/components/icons';
 import { doc, getDoc } from 'firebase/firestore';
 import { toast } from 'sonner';
 import { db } from '@/config/firebase';

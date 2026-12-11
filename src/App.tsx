@@ -18,6 +18,7 @@ import { DashboardLayout } from "./components/layout/DashboardLayout";
 import ErrorBoundary from "./components/ErrorBoundary";
 import QuickOSFab from "./components/ispfy/QuickOSFab";
 import { PwaAppBridge } from "./components/layout/PwaAppBridge";
+import { CustomCursorOverlay } from "./components/layout/CustomCursorOverlay";
 
 // Code-splitting por rota para reduzir o bundle inicial e acelerar o carregamento do PWA
 const Dashboard = lazy(() => import("./pages/Dashboard"));
@@ -150,6 +151,7 @@ function AppContent() {
             </DashboardLayout>
             <QuickOSFab />
             <PwaAppBridge />
+            <CustomCursorOverlay />
           </QuickClientDrawerProvider>
         </ActiveChatClientProvider>
       </NetworkMonitorProvider>
