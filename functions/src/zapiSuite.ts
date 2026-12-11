@@ -137,6 +137,128 @@ const ZAPI_PRESENCE_STATES = new Set([
   "UNAVAILABLE",
 ]);
 
+interface PresenceDebugEntry {
+  atMs: number;
+  status: string;
+  rawPhone: string;
+  chatLid: string | null;
+  matchedChatId: string | null;
+  matchMethod: string;
+  nameHint: string | null;
+}
+
+async function recordZapiPresenceDebug(
+  db: FirebaseFirestore.Firestore,
+  entry: PresenceDebugEntry
+): Promise<void> {
+  try {
+    const debugRef = db.collection("settings").doc("zapi_presence_debug");
+    const snap = await debugRef.get().catch(() => null);
+    const prevRecent = Array.isArray(snap?.data()?.recentEvents)
+      ? (snap?.data()?.recentEvents as PresenceDebugEntry[])
+      : [];
+    const nextRecent = [entry, ...prevRecent].slice(0, 8);
+    await debugRef.set(
+      {
+        lastReceivedAtMs: entry.atMs,
+        lastStatus: entry.status,
+        lastRawPhone: entry.rawPhone,
+        lastChatLid: entry.chatLid,
+        lastMatchedChatId: entry.matchedChatId,
+        lastMatchMethod: entry.matchMethod,
+        lastNameHint: entry.nameHint,
+        recentEvents: nextRecent,
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    console.warn("[Z-API Presence] Failed to record presence debug telemetry:", err);
+  }
+}
+
+async function resolvePresenceChatLidExtended(
+  db: FirebaseFirestore.Firestore,
+  rawChatLid: string,
+  nameHint: string
+): Promise<{ ref: FirebaseFirestore.DocumentReference | null; method: string }> {
+  const client = createZapiClient();
+  const candidateNames = new Set<string>();
+  if (nameHint) candidateNames.add(nameHint);
+
+  let resolvedPhone = "";
+  const endpoints = [
+    `/chats/${encodeURIComponent(rawChatLid)}`,
+    `/contacts/${encodeURIComponent(rawChatLid)}`,
+  ];
+  for (const endpoint of endpoints) {
+    try {
+      const resp = await client.get(endpoint, { timeout: 5000 });
+      const body = resp.data || {};
+      const maybePhone = String(body.phone || body.id || "").trim();
+      if (!resolvedPhone && maybePhone && !maybePhone.includes("@lid")) {
+        const digits = maybePhone.replace(/\D/g, "");
+        if (digits.length >= 10 && digits.length <= 15) {
+          resolvedPhone = digits;
+        }
+      }
+      for (const field of [
+        body.name,
+        body.chatName,
+        body.short,
+        body.vname,
+        body.notify,
+        body.pushname,
+      ]) {
+        const cleaned = String(field || "").trim();
+        if (cleaned && !cleaned.includes("@lid") && cleaned.length >= 2) {
+          candidateNames.add(cleaned);
+        }
+      }
+      if (resolvedPhone) break;
+    } catch {
+      // Melhor esforço entre endpoints da Z-API
+    }
+  }
+
+  if (resolvedPhone) {
+    const variants = buildBrPhoneVariants(resolvedPhone);
+    if (variants.length > 0) {
+      const idSnaps = await db.getAll(...variants.map((v) => db.collection("chat").doc(v)));
+      const foundById = idSnaps.find((s) => s.exists);
+      if (foundById) return { ref: foundById.ref, method: "zapi_lid_resolved_id" };
+
+      const fieldSnap = await db
+        .collection("chat")
+        .where("phone", "in", variants.slice(0, 10))
+        .limit(5)
+        .get()
+        .catch(() => null);
+      const realFieldDoc = fieldSnap?.docs.find((d) => !d.id.includes("@lid"));
+      if (realFieldDoc) return { ref: realFieldDoc.ref, method: "zapi_lid_resolved_phone" };
+    }
+  }
+
+  for (const cleanName of candidateNames) {
+    const nameSnap = await db
+      .collection("chat")
+      .where("name", "==", cleanName)
+      .limit(3)
+      .get()
+      .catch(() => null);
+    const nonLidDocs = (nameSnap?.docs || []).filter((d) => !d.id.includes("@lid"));
+    if (nonLidDocs.length === 1) {
+      return { ref: nonLidDocs[0].ref, method: "zapi_lid_unique_name" };
+    }
+  }
+
+  const directLidSnap = await db.collection("chat").doc(rawChatLid).get().catch(() => null);
+  if (directLidSnap?.exists) {
+    return { ref: directLidSnap.ref, method: "direct_lid_doc" };
+  }
+
+  return { ref: null, method: "unmatched" };
+}
+
 /**
  * Processa eventos PresenceChatCallback (digitando, gravando áudio, online/offline)
  * enviados pela Z-API tanto no webhook principal quanto no webhook de status.
@@ -156,7 +278,7 @@ export async function handleZapiChatPresenceCallback(
   }
 
   const rawPhoneStr = String(
-    data.phone || payload?.phone || data.chatId || data.chat_id || ""
+    data.phone || payload?.phone || data.chatId || data.chat_id || data.from || ""
   ).trim();
   if (!rawPhoneStr) {
     return { handled: false };
@@ -169,6 +291,13 @@ export async function handleZapiChatPresenceCallback(
     /^\d{8,}-\d+$/.test(rawPhoneStr.replace(/@.*/, ""));
 
   let targetRef: FirebaseFirestore.DocumentReference | null = null;
+  let matchMethod = "unmatched";
+  let matchedByChatLidField = false;
+  let rawChatLid = "";
+
+  const nameHint = String(
+    data.chatName || data.senderName || payload?.chatName || payload?.senderName || ""
+  ).trim();
 
   if (isGroup) {
     const canonicalGroupId = rawPhoneStr.includes("@g.us")
@@ -176,12 +305,19 @@ export async function handleZapiChatPresenceCallback(
       : rawPhoneStr.endsWith("-group")
       ? rawPhoneStr
       : `${rawPhoneStr.replace(/[^0-9-]/g, "")}-group`;
-    const groupSnap = await db.collection("chat").doc(canonicalGroupId).get();
-    if (groupSnap.exists) {
-      targetRef = groupSnap.ref;
+    const groupCandidates = Array.from(
+      new Set([canonicalGroupId, rawPhoneStr, canonicalGroupId.replace(/-group$/, "")])
+    ).filter(Boolean);
+    const groupSnaps = await db.getAll(
+      ...groupCandidates.map((cid) => db.collection("chat").doc(cid))
+    );
+    const foundGroup = groupSnaps.find((s) => s.exists);
+    if (foundGroup) {
+      targetRef = foundGroup.ref;
+      matchMethod = "group";
     }
   } else {
-    const rawChatLid = String(
+    rawChatLid = String(
       data.chatLid || payload?.chatLid || (rawPhoneStr.includes("@lid") ? rawPhoneStr : "")
     ).trim();
     const rawDigits = rawPhoneStr.includes("@lid") ? "" : rawPhoneStr.replace(/\D/g, "");
@@ -194,30 +330,20 @@ export async function handleZapiChatPresenceCallback(
         .get()
         .catch(() => null);
       const realDoc = lidSnap?.docs.find((d) => !d.id.includes("@lid"));
-      if (realDoc) targetRef = realDoc.ref;
-    }
-
-    let lookupVariants = rawDigits ? buildBrPhoneVariants(rawDigits) : [];
-    if (!targetRef && lookupVariants.length === 0 && rawChatLid) {
-      try {
-        const client = createZapiClient();
-        const resp = await client.get(`/contacts/${encodeURIComponent(rawChatLid)}`, {
-          timeout: 5000,
-        });
-        const resolvedPhone = String(resp.data?.phone || "").trim();
-        if (resolvedPhone && !resolvedPhone.includes("@lid")) {
-          lookupVariants = buildBrPhoneVariants(resolvedPhone);
-        }
-      } catch {
-        // segue silenciosamente se a Z-API não resolver @lid
+      if (realDoc) {
+        targetRef = realDoc.ref;
+        matchMethod = "chatLid_field";
+        matchedByChatLidField = true;
       }
     }
 
+    const lookupVariants = rawDigits ? buildBrPhoneVariants(rawDigits) : [];
     if (!targetRef && lookupVariants.length > 0) {
       const idSnaps = await db.getAll(...lookupVariants.map((v) => db.collection("chat").doc(v)));
       const foundById = idSnaps.find((s) => s.exists);
       if (foundById) {
         targetRef = foundById.ref;
+        matchMethod = "phone_id";
       } else {
         const fieldSnap = await db
           .collection("chat")
@@ -226,16 +352,36 @@ export async function handleZapiChatPresenceCallback(
           .get()
           .catch(() => null);
         const realFieldDoc = fieldSnap?.docs.find((d) => !d.id.includes("@lid"));
-        if (realFieldDoc) targetRef = realFieldDoc.ref;
+        if (realFieldDoc) {
+          targetRef = realFieldDoc.ref;
+          matchMethod = "phone_field";
+        }
+      }
+    }
+
+    if (!targetRef && rawChatLid) {
+      const extended = await resolvePresenceChatLidExtended(db, rawChatLid, nameHint);
+      if (extended.ref) {
+        targetRef = extended.ref;
+        matchMethod = extended.method;
       }
     }
   }
 
+  const nowMs = Date.now();
   if (!targetRef) {
+    await recordZapiPresenceDebug(db, {
+      atMs: nowMs,
+      status: rawStatus,
+      rawPhone: rawPhoneStr,
+      chatLid: rawChatLid || null,
+      matchedChatId: null,
+      matchMethod: "unmatched",
+      nameHint: nameHint || null,
+    });
     return { handled: true, status: rawStatus };
   }
 
-  const nowMs = Date.now();
   const isTransient = rawStatus === "COMPOSING" || rawStatus === "RECORDING";
   const nextIsOnline =
     rawStatus === "UNAVAILABLE"
@@ -254,19 +400,31 @@ export async function handleZapiChatPresenceCallback(
     participantName = "";
   }
 
-  await targetRef.set(
-    {
-      presenceStatus: rawStatus,
-      presenceUpdatedAtMs: nowMs,
-      presenceExpiresAtMs: isTransient ? nowMs + 25_000 : 0,
-      presenceParticipantName:
-        isGroup && isTransient && participantName
-          ? participantName
-          : admin.firestore.FieldValue.delete(),
-      ...(nextIsOnline !== undefined && !isGroup ? { isOnline: nextIsOnline } : {}),
-    },
-    { merge: true }
-  );
+  await Promise.all([
+    targetRef.set(
+      {
+        presenceStatus: rawStatus,
+        presenceUpdatedAtMs: nowMs,
+        presenceExpiresAtMs: isTransient ? nowMs + 25_000 : 0,
+        presenceParticipantName:
+          isGroup && isTransient && participantName
+            ? participantName
+            : admin.firestore.FieldValue.delete(),
+        ...(nextIsOnline !== undefined && !isGroup ? { isOnline: nextIsOnline } : {}),
+        ...(rawChatLid && !matchedByChatLidField && !isGroup ? { chatLid: rawChatLid } : {}),
+      },
+      { merge: true }
+    ),
+    recordZapiPresenceDebug(db, {
+      atMs: nowMs,
+      status: rawStatus,
+      rawPhone: rawPhoneStr,
+      chatLid: rawChatLid || null,
+      matchedChatId: targetRef.id,
+      matchMethod,
+      nameHint: nameHint || null,
+    }),
+  ]);
 
   return { handled: true, chatId: targetRef.id, status: rawStatus };
 }

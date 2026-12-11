@@ -47,6 +47,7 @@ import ClientInfoCard from '@/components/ClientInfoCard';
 import PageTransition from '@/components/PageTransition';
 import NotificationSettings from '@/components/NotificationSettings';
 import DebugPanel from '@/components/DebugPanel';
+import { ZapiPresenceDebugCard } from '@/components/chat/ZapiPresenceDebugCard';
 import { ChatConversationItem } from '@/components/chat/ChatConversationItem';
 import { ChatMessageBubble } from '@/components/chat/ChatMessageBubble';
 import {
@@ -3561,7 +3562,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
               animate={{ scale: 1, opacity: 1, y: 0 }}
               exit={{ scale: 0.94, opacity: 0, y: 12 }}
               onClick={(e) => e.stopPropagation()}
-              className="max-w-4xl w-full"
+              className="max-w-4xl w-full max-h-[90vh] overflow-y-auto space-y-3"
             >
               <DebugPanel
                 isEnabled={isEnabled}
@@ -3573,6 +3574,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                 onTestSound={() => testNotification()}
                 onTestNotification={testNotification}
               />
+              <ZapiPresenceDebugCard />
             </motion.div>
           </motion.div>
         )}

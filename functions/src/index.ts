@@ -1019,8 +1019,30 @@ export const whatsappWebhook = functions.runWith({
     const payload = req.body || {};
     const messageData = payload.data || (payload.messages && payload.messages[0]) || payload;
 
-    const webhookEventType = String(payload.type || messageData.type || "").trim();
-    if (webhookEventType === "PresenceChatCallback") {
+    const webhookEventType = String(
+      payload.type || messageData.type || payload.event || messageData.event || ""
+    ).trim();
+    const rawPresenceCandidate = String(payload.status || messageData.status || "")
+      .toUpperCase()
+      .trim();
+    const looksLikeStandalonePresence =
+      ["COMPOSING", "RECORDING", "PAUSED", "AVAILABLE", "UNAVAILABLE"].includes(
+        rawPresenceCandidate
+      ) &&
+      !payload.ids &&
+      !messageData.ids &&
+      !payload.messageId &&
+      !messageData.messageId &&
+      !payload.text &&
+      !messageData.text &&
+      !payload.image &&
+      !payload.audio &&
+      !payload.video &&
+      !payload.document;
+    if (
+      webhookEventType.toLowerCase() === "presencechatcallback" ||
+      looksLikeStandalonePresence
+    ) {
       const presenceResult = await handleZapiChatPresenceCallback(db, payload);
       res.status(200).json({ ok: true, ...presenceResult });
       return;
