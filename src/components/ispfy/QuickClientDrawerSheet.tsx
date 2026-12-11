@@ -888,14 +888,14 @@ export const QuickClientDrawerSheet: React.FC<QuickClientDrawerSheetProps> = ({
                         </Badge>
                       </div>
 
-                      <div className="grid grid-cols-3 gap-1.5">
+                      <div className="grid grid-cols-2 gap-1.5">
                         <Button
                           type="button"
                           size="sm"
                           variant="outline"
                           disabled={busyInvoiceId !== null}
                           onClick={() => void handleCopyPix(f)}
-                          className="h-7 rounded-lg text-[11px] gap-1"
+                          className="h-8 rounded-lg text-[11px] gap-1"
                         >
                           {busyInvoiceId === `copy-${f.id}` ? (
                             <Loader2 className="w-3 h-3 animate-spin" />
@@ -910,7 +910,7 @@ export const QuickClientDrawerSheet: React.FC<QuickClientDrawerSheetProps> = ({
                           variant="outline"
                           disabled={busyInvoiceId !== null || !phone}
                           onClick={() => void handleSendPixWhatsApp(f)}
-                          className="h-7 rounded-lg text-[11px] gap-1 border-emerald-500/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10"
+                          className="h-8 rounded-lg text-[11px] gap-1 border-emerald-500/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10"
                         >
                           {busyInvoiceId === `send-${f.id}` ? (
                             <Loader2 className="w-3 h-3 animate-spin" />
@@ -925,7 +925,7 @@ export const QuickClientDrawerSheet: React.FC<QuickClientDrawerSheetProps> = ({
                           variant="outline"
                           disabled={busyInvoiceId !== null || !phone}
                           onClick={() => void handleSendBoletoPdfWhatsApp(f)}
-                          className="h-7 rounded-lg text-[11px] gap-1 border-blue-500/30 text-blue-700 dark:text-blue-300 hover:bg-blue-500/10"
+                          className="h-8 rounded-lg text-[11px] gap-1 border-blue-500/30 text-blue-700 dark:text-blue-300 hover:bg-blue-500/10"
                           title="Enviar fatura em PDF no WhatsApp"
                         >
                           {busyInvoiceId === `send-pdf-${f.id}` ? (
@@ -941,7 +941,7 @@ export const QuickClientDrawerSheet: React.FC<QuickClientDrawerSheetProps> = ({
                           variant="outline"
                           disabled={busyInvoiceId !== null}
                           onClick={() => void handleOpenBoletoPdf(f)}
-                          className="h-7 rounded-lg text-[11px] gap-1"
+                          className="h-8 rounded-lg text-[11px] gap-1"
                           title="Abrir / baixar PDF do boleto"
                         >
                           {busyInvoiceId === `pdf-${f.id}` ? (

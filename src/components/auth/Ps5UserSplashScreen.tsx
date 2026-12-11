@@ -499,11 +499,11 @@ export const Ps5UserSplashScreen: React.FC<Ps5UserSplashScreenProps> = ({
             </AnimatePresence>
 
             {/* Ações discretas de rodapé */}
-            <div className="mt-6 flex items-center justify-center gap-5 text-xs text-white/65">
+            <div className="mt-6 flex items-center justify-center gap-3 text-xs text-white/75">
               <button
                 type="button"
                 onClick={() => setShowKeypad((prev) => !prev)}
-                className="inline-flex items-center gap-1.5 hover:text-white transition-colors"
+                className="inline-flex min-h-[36px] items-center gap-1.5 px-3 py-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors touch-manipulation"
               >
                 <Grid3X3 className="w-3.5 h-3.5" />
                 {showKeypad ? 'Ocultar teclado' : 'Teclado numérico'}
@@ -512,7 +512,7 @@ export const Ps5UserSplashScreen: React.FC<Ps5UserSplashScreenProps> = ({
                 <button
                   type="button"
                   onClick={onSwitchAccount}
-                  className="inline-flex items-center gap-1.5 hover:text-white transition-colors"
+                  className="inline-flex min-h-[36px] items-center gap-1.5 px-3 py-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors touch-manipulation"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                   Trocar conta

@@ -39,6 +39,7 @@ import {
   Maximize2,
   Minimize2,
   Mic,
+  MoreVertical,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import PredefinedMessages from '@/components/PredefinedMessages';
@@ -273,7 +274,15 @@ function matchesClientSearchQuery(client: Client, qNorm: string, qDigits: string
   if (qDigits.length >= 3) {
     const idDigits = client.id.replace(/\D/g, '');
     const phoneDigits = String(client.phone || '').replace(/\D/g, '');
-    return idDigits.includes(qDigits) || phoneDigits.includes(qDigits);
+    if (idDigits.includes(qDigits) || phoneDigits.includes(qDigits)) {
+      return true;
+    }
+    if (qDigits.length >= 8) {
+      const qTail8 = qDigits.slice(-8);
+      if (idDigits.endsWith(qTail8) || phoneDigits.endsWith(qTail8)) {
+        return true;
+      }
+    }
   }
   return false;
 }
@@ -2244,13 +2253,13 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
   }, [selectedClient, currentMessages, isPageVisible, isRouteActive]);
 
   const searchMatches = React.useMemo(() => {
-    const q = messageSearchQuery.trim().toLowerCase();
+    const q = normalizeSearchText(messageSearchQuery);
     if (!showMessageSearch || !q) return [] as Message[];
     return currentMessages.filter(
       (m) =>
         !m.deletedForEveryone &&
-        (m.content.toLowerCase().includes(q) ||
-          (m.mediaName || '').toLowerCase().includes(q))
+        (normalizeSearchText(m.content).includes(q) ||
+          normalizeSearchText(m.mediaName || '').includes(q))
     );
   }, [currentMessages, showMessageSearch, messageSearchQuery]);
 
@@ -2627,7 +2636,8 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                 <button
                   type="button"
                   onClick={() => setSearchTerm('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary"
+                  aria-label="Limpar busca"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary"
                   title="Limpar busca"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -2887,20 +2897,22 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                         <button
                           type="button"
                           onClick={handleStartEditContactName}
-                          className="p-1 rounded-md text-muted-foreground/75 hover:text-foreground hover:bg-muted/80 transition-colors shrink-0"
+                          aria-label="Editar e salvar nome do contato"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground/75 hover:text-foreground hover:bg-muted/80 transition-colors shrink-0"
                           title="Editar e salvar nome do contato"
                         >
-                          <Pencil className="w-3 h-3" />
+                          <Pencil className="w-3.5 h-3.5" />
                         </button>
                         <button
                           type="button"
                           onClick={() => void handleSyncContactFromWhatsApp()}
                           disabled={syncingContactWa}
-                          className="p-1 rounded-md text-muted-foreground/75 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-500/10 transition-colors shrink-0 disabled:opacity-50"
+                          aria-label="Sincronizar nome e foto direto do WhatsApp"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground/75 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-500/10 transition-colors shrink-0 disabled:opacity-50"
                           title="Sincronizar nome e foto direto do WhatsApp"
                         >
                           <RefreshCw
-                            className={`w-3 h-3 ${syncingContactWa ? 'animate-spin text-emerald-500' : ''}`}
+                            className={`w-3.5 h-3.5 ${syncingContactWa ? 'animate-spin text-emerald-500' : ''}`}
                           />
                         </button>
                       </div>
@@ -3147,6 +3159,62 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                       <PanelRight className="w-4 h-4" />
                     )}
                     </Button>
+                  )}
+                  {((!selectedClient.isGroup &&
+                    !selectedClient.protocol &&
+                    workspacePrefs.headerActions.protocolo) ||
+                    workspacePrefs.headerActions.markUnread ||
+                    (!selectedClient.isGroup && workspacePrefs.headerActions.whatsappWeb)) && (
+                    <Popover>
+                      <PopoverTrigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label="Mais ações da conversa"
+                          title="Mais ações da conversa"
+                          className="sm:hidden h-9 w-9 rounded-xl text-muted-foreground hover:text-foreground"
+                        >
+                          <MoreVertical className="w-4 h-4" />
+                        </Button>
+                      </PopoverTrigger>
+                      <PopoverContent align="end" className="w-56 p-1.5 space-y-1">
+                        {!selectedClient.isGroup &&
+                          !selectedClient.protocol &&
+                          workspacePrefs.headerActions.protocolo && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={handleGenerateProtocol}
+                              className="w-full justify-start h-9 gap-2 text-xs text-indigo-600 dark:text-indigo-400"
+                            >
+                              <Zap className="w-3.5 h-3.5" />
+                              Gerar Protocolo
+                            </Button>
+                          )}
+                        {workspacePrefs.headerActions.markUnread && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={handleMarkChatUnread}
+                            className="w-full justify-start h-9 gap-2 text-xs"
+                          >
+                            <MailWarning className="w-3.5 h-3.5 text-amber-500" />
+                            Marcar como não lida
+                          </Button>
+                        )}
+                        {!selectedClient.isGroup && workspacePrefs.headerActions.whatsappWeb && (
+                          <a
+                            href={`https://wa.me/${(selectedClient.phone || selectedClient.id).replace(/\D/g, '')}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-center gap-2 w-full h-9 px-3 rounded-md text-xs font-medium hover:bg-secondary transition-colors"
+                          >
+                            <Phone className="w-3.5 h-3.5 text-emerald-500" />
+                            Abrir no WhatsApp Web
+                          </a>
+                        )}
+                      </PopoverContent>
+                    </Popover>
                   )}
                 </div>
               </div>

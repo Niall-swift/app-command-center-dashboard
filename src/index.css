@@ -165,10 +165,16 @@
     font-weight: 600;
   }
 
-  html[data-bold-text="true"] .font-light,
-  html[data-bold-text="true"] .font-normal,
-  html[data-bold-text="true"] .font-medium {
+  html[data-bold-text="true"] .font-light {
+    font-weight: 500 !important;
+  }
+
+  html[data-bold-text="true"] .font-normal {
     font-weight: 600 !important;
+  }
+
+  html[data-bold-text="true"] .font-medium {
+    font-weight: 650 !important;
   }
 
   html[data-bold-text="true"] .font-semibold {
@@ -680,27 +686,39 @@ html.dark[data-canvas-pattern="dots"] .avl-canvas-bg {
 
 /* ─── Global Dark Mode Overrides & Visual Hierarchy Bridge ───────────────── */
 
-/* 1. Base Card & Panel Surfaces */
-.dark .bg-white,
-.dark .card {
+/* 1. Base Card & Panel Surfaces (preserva containers marcados com data-preserve-light ou data-theme-lock="light") */
+.dark .bg-white:not([data-preserve-light="true"]):not([data-theme-lock="light"] *),
+.dark .card:not([data-preserve-light="true"]):not([data-theme-lock="light"] *) {
   background-color: hsl(var(--card)) !important;
   border: 1px solid rgba(255, 255, 255, 0.08) !important;
   box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.5), inset 0 1px 0 0 rgba(255, 255, 255, 0.05) !important;
 }
 
 /* 2. Secondary & Inner Surfaces (Inputs, headers, search bars, nested containers) */
-.dark .bg-gray-50,
-.dark .bg-slate-50,
-.dark .bg-slate-100,
-.dark .bg-gray-100\/50,
-.dark .bg-zinc-50,
-.dark .bg-neutral-50 {
+.dark .bg-gray-50:not([data-preserve-light="true"]):not([data-theme-lock="light"] *),
+.dark .bg-slate-50:not([data-preserve-light="true"]):not([data-theme-lock="light"] *),
+.dark .bg-gray-100\/50:not([data-preserve-light="true"]):not([data-theme-lock="light"] *),
+.dark .bg-zinc-50:not([data-preserve-light="true"]):not([data-theme-lock="light"] *),
+.dark .bg-neutral-50:not([data-preserve-light="true"]):not([data-theme-lock="light"] *) {
   background-color: hsl(222 35% 14%) !important;
 }
 
-.dark .bg-gray-100,
-.dark .bg-slate-100 {
+.dark .bg-gray-100:not([data-preserve-light="true"]):not([data-theme-lock="light"] *),
+.dark .bg-slate-100:not([data-preserve-light="true"]):not([data-theme-lock="light"] *) {
   background-color: hsl(222 35% 17%) !important;
+}
+
+.dark[data-surface="oled"] .bg-gray-50:not([data-preserve-light="true"]):not([data-theme-lock="light"] *),
+.dark[data-surface="oled"] .bg-slate-50:not([data-preserve-light="true"]):not([data-theme-lock="light"] *),
+.dark[data-surface="oled"] .bg-gray-100\/50:not([data-preserve-light="true"]):not([data-theme-lock="light"] *),
+.dark[data-surface="oled"] .bg-zinc-50:not([data-preserve-light="true"]):not([data-theme-lock="light"] *),
+.dark[data-surface="oled"] .bg-neutral-50:not([data-preserve-light="true"]):not([data-theme-lock="light"] *) {
+  background-color: hsl(var(--secondary)) !important;
+}
+
+.dark[data-surface="oled"] .bg-gray-100:not([data-preserve-light="true"]):not([data-theme-lock="light"] *),
+.dark[data-surface="oled"] .bg-slate-100:not([data-preserve-light="true"]):not([data-theme-lock="light"] *) {
+  background-color: hsl(var(--accent)) !important;
 }
 
 /* 3. Text Legibility & Hierarchy */
@@ -870,17 +888,24 @@ html.dark[data-canvas-pattern="dots"] .avl-canvas-bg {
   border-color: rgba(16, 185, 129, 0.3) !important;
 }
 
-/* 8. Input & Form Control Polish */
-.dark input:not([type="checkbox"]):not([type="radio"]),
-.dark textarea,
-.dark select {
+/* 8. Input & Form Control Polish (preserva blocos travados no tema claro) */
+.dark input:not([type="checkbox"]):not([type="radio"]):not([data-theme-lock="light"] *),
+.dark textarea:not([data-theme-lock="light"] *),
+.dark select:not([data-theme-lock="light"] *) {
   background-color: hsl(222 35% 12%) !important;
   border-color: rgba(255, 255, 255, 0.12) !important;
   color: #F8FAFC !important;
 }
 
-.dark input::placeholder,
-.dark textarea::placeholder {
+.dark[data-surface="oled"] input:not([type="checkbox"]):not([type="radio"]):not([data-theme-lock="light"] *),
+.dark[data-surface="oled"] textarea:not([data-theme-lock="light"] *),
+.dark[data-surface="oled"] select:not([data-theme-lock="light"] *) {
+  background-color: hsl(var(--secondary)) !important;
+  border-color: hsl(var(--border)) !important;
+}
+
+.dark input:not([data-theme-lock="light"] *)::placeholder,
+.dark textarea:not([data-theme-lock="light"] *)::placeholder {
   color: #64748B !important;
 }
 
@@ -888,6 +913,40 @@ html.dark[data-canvas-pattern="dots"] .avl-canvas-bg {
 .dark textarea:focus-visible {
   border-color: hsl(var(--primary)) !important;
   box-shadow: 0 0 0 2px hsl(var(--primary) / 0.24) !important;
+}
+
+/* Protege páginas públicas com tema claro intencional (ex: PublicChatForm) quando o dispositivo está em Dark Mode */
+.dark [data-theme-lock="light"] {
+  color-scheme: light;
+}
+
+.dark [data-theme-lock="light"] .bg-rose-50 {
+  background-color: #fff1f2 !important;
+  border-color: rgba(254, 205, 211, 0.8) !important;
+}
+
+.dark [data-theme-lock="light"] .text-rose-700 {
+  color: #be123c !important;
+}
+
+.dark [data-theme-lock="light"] .text-emerald-600 {
+  color: #059669 !important;
+}
+
+.dark [data-theme-lock="light"] .text-amber-600 {
+  color: #d97706 !important;
+}
+
+.dark [data-theme-lock="light"] .text-slate-900 {
+  color: #0f172a !important;
+}
+
+.dark [data-theme-lock="light"] .text-slate-700 {
+  color: #334155 !important;
+}
+
+.dark [data-theme-lock="light"] .border-slate-200\/90 {
+  border-color: rgba(226, 232, 240, 0.9) !important;
 }
 
 /* ─── Aceternity UI Helpers ───────────────────────────────────────────────── */

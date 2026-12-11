@@ -29,6 +29,7 @@ import {
   HelpCircle
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { isValidCpfOrCnpj } from '@/utils/cpfCnpjValidator';
 
 interface PaidRaffle {
   id: string;
@@ -177,7 +178,16 @@ export default function PublicPaidRaffle() {
     const cleanCpf = clientCpf.replace(/\D/g, "");
     const cleanPhone = clientPhone.replace(/\D/g, "");
 
-    if (cleanCpf.length !== 11) {
+    if (clientName.trim().length < 3) {
+      toast({
+        title: "Nome Inválido",
+        description: "Digite seu nome completo para identificar seus bilhetes.",
+        variant: "destructive"
+      });
+      return;
+    }
+
+    if (cleanCpf.length !== 11 || !isValidCpfOrCnpj(cleanCpf)) {
       toast({
         title: "CPF Inválido",
         description: "Digite um CPF válido com 11 dígitos.",
@@ -201,10 +211,10 @@ export default function PublicPaidRaffle() {
       const createPaidRafflePayment = httpsCallable(functions, 'createPaidRafflePayment');
       const response = await createPaidRafflePayment({
         raffleId: id,
-        clientName,
+        clientName: clientName.trim(),
         clientCpf: cleanCpf,
         clientPhone: cleanPhone,
-        clientEmail,
+        clientEmail: clientEmail.trim(),
         ticketQuantity: quantity
       });
 
@@ -229,21 +239,36 @@ export default function PublicPaidRaffle() {
   };
 
   // 6. Copy Pix code
-  const copyPix = () => {
-    navigator.clipboard.writeText(pixCode);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-    toast({
-      title: "Copiado!",
-      description: "Código Pix copiado com sucesso para a área de transferência."
-    });
+  const copyPix = async () => {
+    try {
+      await navigator.clipboard.writeText(pixCode);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+      toast({
+        title: "Copiado!",
+        description: "Código Pix copiado com sucesso para a área de transferência."
+      });
+    } catch {
+      toast({
+        title: "Não foi possível copiar automaticamente",
+        description: "Selecione o código Pix manualmente e copie.",
+        variant: "destructive"
+      });
+    }
   };
 
   // 7. Search client tickets
   const handleSearchTickets = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanTerm = searchCpfOrPhone.replace(/\D/g, "");
-    if (!cleanTerm) return;
+    if (!cleanTerm) {
+      toast({
+        title: "Informe CPF ou telefone",
+        description: "Digite os números do CPF ou WhatsApp usado na compra.",
+        variant: "destructive"
+      });
+      return;
+    }
 
     setSearching(true);
     setSearchDone(false);
@@ -302,14 +327,19 @@ export default function PublicPaidRaffle() {
     );
   }
 
-  // Not Found Screen
-  if (!raffle) {
+  // Not Found or Closed Screen
+  if (!raffle || raffle.status !== 'active') {
+    const isClosed = Boolean(raffle && raffle.status !== 'active');
     return (
       <div className="min-h-screen bg-slate-950 text-white flex flex-col justify-center items-center p-6 text-center">
         <AlertCircle className="w-12 h-12 text-red-500 mb-3" />
-        <h3 className="text-xl font-bold">Sorteio não encontrado ou encerrado</h3>
+        <h3 className="text-xl font-bold">
+          {isClosed ? 'Sorteio encerrado' : 'Sorteio não encontrado ou encerrado'}
+        </h3>
         <p className="text-slate-400 text-sm mt-1 max-w-sm">
-          Este link pode ter expirado ou o sorteio pago foi desativado pela administração.
+          {isClosed
+            ? 'Este sorteio já foi encerrado ou sorteado e não recebe novas participações.'
+            : 'Este link pode ter expirado ou o sorteio pago foi desativado pela administração.'}
         </p>
       </div>
     );
@@ -328,10 +358,10 @@ export default function PublicPaidRaffle() {
           <img src="/pre-mix-logo.png" alt="Pre-Mix Sorteios" className="h-10 w-auto object-contain" />
         </div>
 
-        <div className="flex bg-zinc-900/80 p-0.5 rounded-lg border border-white/5">
+        <div className="flex bg-zinc-900/80 p-1 rounded-xl border border-white/5">
           <button
             onClick={() => setActiveTab('buy')}
-            className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all duration-200 ${
+            className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all duration-200 touch-manipulation ${
               activeTab === 'buy' ? 'bg-emerald-600 text-white shadow-md' : 'text-zinc-400 hover:text-white'
             }`}
           >
@@ -344,7 +374,7 @@ export default function PublicPaidRaffle() {
               setSearchDone(false);
               setSearchCpfOrPhone('');
             }}
-            className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all duration-200 ${
+            className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all duration-200 touch-manipulation ${
               activeTab === 'tickets' ? 'bg-emerald-600 text-white shadow-md' : 'text-zinc-400 hover:text-white'
             }`}
           >
@@ -387,7 +417,7 @@ export default function PublicPaidRaffle() {
                 <div className="bg-slate-950/80 p-5 rounded-2xl border border-white/5 space-y-4 text-left">
                   <div>
                     <span className="text-[10px] text-indigo-400 uppercase tracking-wider font-semibold">Campanha</span>
-                    <h4 className="font-bold text-foreground text-sm truncate">{raffle.title}</h4>
+                    <h4 className="font-bold text-white text-sm truncate">{raffle.title}</h4>
                   </div>
                   <div>
                     <span className="text-[10px] text-indigo-400 uppercase tracking-wider font-semibold">Prêmio</span>
@@ -446,7 +476,7 @@ export default function PublicPaidRaffle() {
                 {/* QR Code and payload */}
                 <div className="bg-zinc-950 p-6 rounded-2xl border border-white/5 flex flex-col items-center space-y-4">
                   {pixQrCode ? (
-                    <div className="bg-white p-3 rounded-2xl">
+                    <div data-preserve-light="true" className="bg-white p-3 rounded-2xl">
                       <img 
                         src={`data:image/png;base64,${pixQrCode}`} 
                         alt="QR Code Pix Asaas" 
@@ -468,12 +498,30 @@ export default function PublicPaidRaffle() {
                 </div>
 
                 {/* Expiration Timer */}
-                <div className="flex items-center justify-center gap-1.5 text-xs text-zinc-400 bg-white/5 py-2.5 rounded-xl border border-white/5">
-                  <Loader2 className="w-3.5 h-3.5 text-emerald-400 animate-spin" />
-                  <span>
-                    O Pix expira em: <b className="text-white font-mono">{formatMinutes(timeLeft)}</b>
-                  </span>
-                </div>
+                {timeLeft > 0 ? (
+                  <div className="flex items-center justify-center gap-1.5 text-xs text-zinc-400 bg-white/5 py-2.5 rounded-xl border border-white/5">
+                    <Loader2 className="w-3.5 h-3.5 text-emerald-400 animate-spin" />
+                    <span>
+                      O Pix expira em: <b className="text-white font-mono">{formatMinutes(timeLeft)}</b>
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex flex-col items-center gap-2 text-xs text-amber-300 bg-amber-500/10 p-3 rounded-xl border border-amber-500/30 text-center">
+                    <span>O tempo deste código Pix expirou.</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => {
+                        setPaymentId(null);
+                        setPixCode('');
+                        setPixQrCode('');
+                      }}
+                      className="bg-amber-600 hover:bg-amber-700 text-white rounded-lg"
+                    >
+                      Gerar novo PIX
+                    </Button>
+                  </div>
+                )}
 
                 {/* Pix copy paste */}
                 <div className="space-y-2">
@@ -482,11 +530,12 @@ export default function PublicPaidRaffle() {
                     <Input 
                       readOnly 
                       value={pixCode}
-                      className="bg-zinc-950 border-white/5 text-xs font-mono select-all h-10 rounded-xl"
+                      className="bg-zinc-950 border-white/5 text-xs font-mono select-all h-11 rounded-xl"
                     />
                     <Button
-                      onClick={copyPix}
-                      className="bg-emerald-600 hover:bg-emerald-700 h-10 rounded-xl px-4 gap-1.5"
+                      onClick={() => void copyPix()}
+                      disabled={timeLeft <= 0}
+                      className="bg-emerald-600 hover:bg-emerald-700 h-11 rounded-xl px-4 gap-1.5"
                     >
                       {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
                       {copied ? "Copiado" : "Copiar"}
@@ -580,23 +629,25 @@ export default function PublicPaidRaffle() {
                           required
                           value={clientName}
                           onChange={(e) => setClientName(e.target.value)}
-                          className="pl-9 bg-zinc-950 text-white border-white/5 rounded-xl h-10 text-sm focus:border-emerald-500/50"
+                          autoComplete="name"
+                          className="pl-9 bg-zinc-950 text-white border-white/5 rounded-xl h-11 text-base sm:text-sm focus:border-emerald-500/50"
                         />
                       </div>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div className="space-y-1.5">
-                        <Label htmlFor="cpf" className="text-slate-400">CPF</Label>
+                        <Label htmlFor="cpf" className="text-zinc-400">CPF</Label>
                         <div className="relative">
-                          <FileText className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
+                          <FileText className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500" />
                           <Input 
                             id="cpf" 
                             placeholder="000.000.000-00"
                             required
+                            inputMode="numeric"
                             value={clientCpf}
                             onChange={handleCpfChange}
-                            className="pl-9 bg-slate-950 text-white border-white/5 rounded-xl h-10 text-sm"
+                            className="pl-9 bg-zinc-950 text-white border-white/5 rounded-xl h-11 text-base sm:text-sm focus:border-emerald-500/50"
                           />
                         </div>
                       </div>
@@ -607,11 +658,14 @@ export default function PublicPaidRaffle() {
                           <Smartphone className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500" />
                           <Input 
                             id="phone" 
+                            type="tel"
+                            inputMode="tel"
+                            autoComplete="tel"
                             placeholder="(00) 00000-0000"
                             required
                             value={clientPhone}
                             onChange={handlePhoneChange}
-                            className="pl-9 bg-zinc-950 text-white border-white/5 rounded-xl h-10 text-sm"
+                            className="pl-9 bg-zinc-950 text-white border-white/5 rounded-xl h-11 text-base sm:text-sm focus:border-emerald-500/50"
                           />
                         </div>
                       </div>
@@ -624,10 +678,12 @@ export default function PublicPaidRaffle() {
                         <Input 
                           id="email" 
                           type="email"
+                          inputMode="email"
+                          autoComplete="email"
                           placeholder="seu@email.com"
                           value={clientEmail}
                           onChange={(e) => setClientEmail(e.target.value)}
-                          className="pl-9 bg-zinc-950 text-white border-white/5 rounded-xl h-10 text-sm"
+                          className="pl-9 bg-zinc-950 text-white border-white/5 rounded-xl h-11 text-base sm:text-sm focus:border-emerald-500/50"
                         />
                       </div>
                     </div>
@@ -636,26 +692,28 @@ export default function PublicPaidRaffle() {
                     <div className="border-t border-white/5 pt-4 space-y-3">
                       <div className="flex justify-between items-center">
                         <Label className="text-zinc-300 font-bold">Quantidade de Bilhetes</Label>
-                        <div className="flex items-center gap-3 bg-zinc-950 p-1 rounded-xl border border-white/5">
+                        <div className="flex items-center gap-2 bg-zinc-950 p-1 rounded-xl border border-white/5">
                           <Button
                             type="button"
                             variant="ghost"
                             size="icon"
                             disabled={quantity <= 1}
                             onClick={() => setQuantity(prev => Math.max(1, prev - 1))}
-                            className="w-8 h-8 rounded-lg text-zinc-400 hover:text-white"
+                            aria-label="Diminuir quantidade"
+                            className="w-10 h-10 rounded-lg text-zinc-400 hover:text-white touch-manipulation"
                           >
-                            <Minus className="w-3.5 h-3.5" />
+                            <Minus className="w-4 h-4" />
                           </Button>
-                          <span className="font-extrabold text-sm w-6 text-center">{quantity}</span>
+                          <span className="font-extrabold text-sm w-7 text-center tabular-nums">{quantity}</span>
                           <Button
                             type="button"
                             variant="ghost"
                             size="icon"
                             onClick={() => setQuantity(prev => prev + 1)}
-                            className="w-8 h-8 rounded-lg text-zinc-400 hover:text-white"
+                            aria-label="Aumentar quantidade"
+                            className="w-10 h-10 rounded-lg text-zinc-400 hover:text-white touch-manipulation"
                           >
-                            <Plus className="w-3.5 h-3.5" />
+                            <Plus className="w-4 h-4" />
                           </Button>
                         </div>
                       </div>
@@ -665,7 +723,7 @@ export default function PublicPaidRaffle() {
                         <button
                           type="button"
                           onClick={() => setQuantity(3)}
-                          className={`flex-1 text-[10px] font-bold py-1.5 rounded-lg border transition-all ${
+                          className={`flex-1 min-h-[40px] text-xs font-bold py-2 rounded-xl border transition-all touch-manipulation ${
                             quantity === 3 
                               ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' 
                               : 'bg-white/5 text-zinc-400 border-transparent hover:bg-white/10'
@@ -676,7 +734,7 @@ export default function PublicPaidRaffle() {
                         <button
                           type="button"
                           onClick={() => setQuantity(5)}
-                          className={`flex-1 text-[10px] font-bold py-1.5 rounded-lg border transition-all ${
+                          className={`flex-1 min-h-[40px] text-xs font-bold py-2 rounded-xl border transition-all touch-manipulation ${
                             quantity === 5 
                               ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' 
                               : 'bg-white/5 text-zinc-400 border-transparent hover:bg-white/10'
@@ -687,7 +745,7 @@ export default function PublicPaidRaffle() {
                         <button
                           type="button"
                           onClick={() => setQuantity(10)}
-                          className={`flex-1 text-[10px] font-bold py-1.5 rounded-lg border transition-all ${
+                          className={`flex-1 min-h-[40px] text-xs font-bold py-2 rounded-xl border transition-all touch-manipulation ${
                             quantity === 10 
                               ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' 
                               : 'bg-white/5 text-zinc-400 border-transparent hover:bg-white/10'
@@ -748,11 +806,12 @@ export default function PublicPaidRaffle() {
                 <div className="flex gap-2">
                   <Input 
                     id="searchField"
+                    inputMode="numeric"
                     placeholder="Digite apenas números..."
                     required
                     value={searchCpfOrPhone}
                     onChange={(e) => setSearchCpfOrPhone(e.target.value)}
-                    className="bg-zinc-950 text-white border-white/5 rounded-xl h-11 text-sm focus:border-emerald-500/50"
+                    className="bg-zinc-950 text-white border-white/5 rounded-xl h-11 text-base sm:text-sm focus:border-emerald-500/50"
                   />
                   <Button
                     type="submit"

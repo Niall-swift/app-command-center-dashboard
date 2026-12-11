@@ -507,9 +507,10 @@ const NetworkMap = () => {
       {/* ===== TOGGLE SIDEBAR BUTTON ===== */}
       <button
         onClick={() => setSidebarOpen(p => !p)}
-        className="absolute top-3 z-30 w-6 h-12 flex items-center justify-center rounded-r-lg transition-all hover:opacity-90"
+        aria-label={sidebarOpen ? 'Recolher painel do mapa' : 'Expandir painel do mapa'}
+        className="absolute top-3 z-30 w-8 h-12 flex items-center justify-center rounded-r-lg transition-all hover:opacity-90"
         style={{ left: sidebarOpen ? '260px' : '0px', background: 'rgba(15,23,42,0.95)', border: '1px solid rgba(255,255,255,0.1)', borderLeft: 'none' }}>
-        {sidebarOpen ? <ChevronLeft className="w-3.5 h-3.5 text-gray-300" /> : <ChevronRight className="w-3.5 h-3.5 text-gray-300" />}
+        {sidebarOpen ? <ChevronLeft className="w-4 h-4 text-gray-300" /> : <ChevronRight className="w-4 h-4 text-gray-300" />}
       </button>
 
       {/* ===== TOP TOOLBAR ===== */}
@@ -794,7 +795,7 @@ const NetworkMap = () => {
 
       {/* ===== LIVE OUTAGE / CTO ROOT-CAUSE OVERLAY ===== */}
       {(rompimentosEmMassa.length > 0 || outagesMonitorados.some((w) => w.active)) && (
-        <div className="absolute top-3 right-3 z-20 max-w-sm space-y-1.5 pointer-events-auto">
+        <div className="absolute top-14 right-3 z-20 max-w-sm space-y-1.5 pointer-events-auto">
           {outagesMonitorados
             .filter((w) => w.active)
             .slice(0, 3)

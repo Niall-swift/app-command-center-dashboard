@@ -1149,7 +1149,7 @@ function ClientInfoCardInner({
                   <Button
                     size="sm"
                     variant="ghost"
-                    className="h-6 px-1.5 text-[10px] text-primary hover:bg-primary/10 gap-1"
+                    className="h-7 px-2 text-[10px] text-primary hover:bg-primary/10 gap-1"
                     onClick={() => navigate(`/ispfy/cliente/${ispfyData.id}`)}
                     title="Abrir Ficha Completa"
                   >
@@ -1161,7 +1161,7 @@ function ClientInfoCardInner({
                   <Button
                     size="sm"
                     variant="ghost"
-                    className="h-6 px-1.5 text-[10px] text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 gap-1"
+                    className="h-7 px-2 text-[10px] text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 gap-1"
                     onClick={() =>
                       navigate(`/ispfy/nova-os?clienteId=${ispfyData.id}`, {
                         state: {
@@ -1181,25 +1181,25 @@ function ClientInfoCardInner({
             <Button
               size="icon"
               variant="ghost"
-              className="h-6 w-6 text-muted-foreground hover:text-foreground"
+              className="h-7 w-7 text-muted-foreground hover:text-foreground"
               onClick={() => setShowManualSearch((prev) => !prev)}
               title={
                 ispfyData ? 'Trocar cliente vinculado no ISPFY' : 'Buscar e vincular cliente ISPFY'
               }
             >
-              {showManualSearch ? <X className="w-3 h-3" /> : <Link2 className="w-3 h-3" />}
+              {showManualSearch ? <X className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
             </Button>
             <Button
               size="icon"
               variant="ghost"
-              className="h-6 w-6 text-muted-foreground hover:text-foreground"
+              className="h-7 w-7 text-muted-foreground hover:text-foreground"
               onClick={() => {
                 client360Cache.delete(clientId);
                 setRefreshTick((t) => t + 1);
               }}
               title="Recarregar dados do ISPFY"
             >
-              <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             </Button>
           </div>
         </CardHeader>
@@ -1454,7 +1454,7 @@ function ClientInfoCardInner({
                         <Button
                           size="sm"
                           variant="outline"
-                          className="w-full h-6 text-[9px] border-amber-500/40 text-amber-600 dark:text-amber-300 hover:bg-amber-500/10 font-bold gap-1.5"
+                          className="w-full h-8 text-[10px] border-amber-500/40 text-amber-700 dark:text-amber-300 bg-amber-500/5 hover:bg-amber-500/15 font-bold gap-1.5"
                           onClick={async () => {
                             toast.loading('Realizando desbloqueio...', { id: 'unlock-task' });
                             const res = await ispfyService.unlockContract(c.id!);
@@ -1533,8 +1533,8 @@ function ClientInfoCardInner({
                           <div className="flex items-center gap-1 shrink-0">
                             <Button
                               size="sm"
-                              variant="ghost"
-                              className="h-6 px-1.5 text-[9px] text-sky-600 dark:text-sky-400 hover:bg-sky-500/10 font-bold gap-0.5"
+                              variant="outline"
+                              className="h-7 px-2 text-[10px] border-border/80 text-muted-foreground hover:text-foreground font-semibold gap-1"
                               disabled={loadingUsageId === pt.idPonto}
                               onClick={() => handleLoadPointUsage(pt.idPonto)}
                               title="Consultar consumo real 30 dias no ISPFY"
@@ -1542,16 +1542,16 @@ function ClientInfoCardInner({
                               {loadingUsageId === pt.idPonto ? (
                                 <Loader2 className="w-3 h-3 animate-spin" />
                               ) : (
-                                <BarChart3 className="w-3 h-3" />
+                                <BarChart3 className="w-3 h-3 text-sky-600 dark:text-sky-400" />
                               )}
                               30D
                             </Button>
                             <Button
                               size="sm"
-                              variant="ghost"
-                              className="h-6 px-1.5 text-[9px] bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-500/20 font-bold gap-0.5"
+                              variant="outline"
+                              className="h-7 px-2 text-[10px] border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 font-bold gap-1"
                               onClick={() => handleActivateQuickTurbo(pt.idPonto)}
-                              title="Aplicar Turbo de Velocidade por 7 dias no ISPFY"
+                              title="Ação ativa: aplica Turbo por 7 dias no ISPFY e envia aviso no WhatsApp"
                             >
                               <Rocket className="w-3 h-3" />
                               TURBO
@@ -1683,33 +1683,32 @@ function ClientInfoCardInner({
                         R$ {f.valor}
                       </span>
                     </div>
-                    <div className="grid grid-cols-3 gap-1">
+                    <div className="grid grid-cols-3 gap-1.5 pt-0.5">
                       <Button
                         size="sm"
-                        variant="ghost"
-                        className="h-6 px-1 text-[9px] bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 font-bold gap-0.5"
+                        className="h-8 px-1.5 text-[10px] bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm font-bold gap-1"
                         onClick={() => handleSendPix(f, true)}
-                        title="Enviar Botão Copiar PIX via Z-API"
+                        title="Ação principal: enviar botão interativo Copiar PIX no WhatsApp"
                       >
                         <Zap className="w-3 h-3" />
                         BT PIX
                       </Button>
                       <Button
                         size="sm"
-                        variant="ghost"
-                        className="h-6 px-1 text-[9px] bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 font-bold gap-0.5"
+                        variant="outline"
+                        className="h-8 px-1.5 text-[10px] border-border/80 bg-secondary/60 hover:bg-secondary text-foreground font-semibold gap-1"
                         onClick={() => handleSendPix(f, false)}
-                        title="Enviar resumo + código PIX isolado (fácil de copiar)"
+                        title="Alternativa em texto: envia resumo + código PIX isolado fácil de copiar"
                       >
-                        <CreditCard className="w-3 h-3" />
+                        <CreditCard className="w-3 h-3 text-sky-600 dark:text-sky-400" />
                         TEXTO
                       </Button>
                       <Button
                         size="sm"
-                        variant="ghost"
-                        className="h-6 px-1 text-[9px] bg-blue-500/15 hover:bg-blue-500/25 text-blue-700 dark:text-blue-300 font-bold gap-0.5"
+                        variant="outline"
+                        className="h-8 px-1.5 text-[10px] border-blue-500/30 bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 font-semibold gap-1"
                         onClick={() => handleSendBoletoPdf(f)}
-                        title="Enviar PDF ou link do boleto"
+                        title="Enviar PDF ou link do boleto no WhatsApp"
                       >
                         <FileDown className="w-3 h-3" />
                         PDF
@@ -1763,7 +1762,7 @@ function ClientInfoCardInner({
                   resetLayout();
                   toast.success('Ordem padrão do painel restaurada!');
                 }}
-                className="h-6 px-2 text-[10px] gap-1 text-muted-foreground hover:text-foreground"
+                className="h-7 px-2 text-[10px] gap-1 text-muted-foreground hover:text-foreground"
                 title="Restaurar ordem padrão dos blocos"
               >
                 <RotateCcw className="w-3 h-3" />
@@ -1773,7 +1772,7 @@ function ClientInfoCardInner({
                 type="button"
                 size="sm"
                 onClick={() => setIsEditingLayout(false)}
-                className="h-6 px-2.5 text-[10px] gap-1 font-bold"
+                className="h-7 px-2.5 text-[10px] gap-1 font-bold"
               >
                 <Check className="w-3 h-3" />
                 Concluir
@@ -1785,7 +1784,7 @@ function ClientInfoCardInner({
               size="sm"
               variant="outline"
               onClick={() => setIsEditingLayout(true)}
-              className="h-6 px-2 text-[10px] gap-1 border-border/80 text-muted-foreground hover:text-foreground"
+              className="h-7 px-2.5 text-[10px] gap-1 border-border/80 text-muted-foreground hover:text-foreground"
               title="Reorganizar ou ocultar blocos arrastando e soltando"
             >
               <SlidersHorizontal className="w-3 h-3" />
@@ -1797,10 +1796,11 @@ function ClientInfoCardInner({
               type="button"
               variant="ghost"
               size="icon"
-              className="xl:hidden h-6 w-6 rounded-md"
+              className="xl:hidden h-8 w-8 rounded-lg"
+              aria-label="Fechar ficha 360°"
               onClick={onCloseMobile}
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-4 h-4" />
             </Button>
           )}
         </div>

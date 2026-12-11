@@ -786,7 +786,10 @@ const SystemHealthPillComponent: React.FC = () => {
               </div>
 
               {qrCode && (
-                <div className="p-3 rounded-xl border bg-white flex flex-col items-center gap-2">
+                <div
+                  data-preserve-light="true"
+                  className="p-3 rounded-xl border bg-white flex flex-col items-center gap-2"
+                >
                   <img
                     src={qrCode}
                     alt="QR Code WhatsApp Z-API"

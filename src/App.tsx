@@ -1,4 +1,5 @@
 import { Suspense, lazy, useEffect, useRef } from "react";
+import { MotionConfig } from "framer-motion";
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -186,19 +187,30 @@ function AppContentWithRouterFix() {
   return <AnimatedRoutes />;
 }
 
+function MotionPreferencesBridge({ children }: { children: React.ReactNode }) {
+  const { preferences } = useUiPreferences();
+  return (
+    <MotionConfig reducedMotion={preferences.reducedMotion ? "always" : "user"}>
+      {children}
+    </MotionConfig>
+  );
+}
+
 const App = () => (
   <QueryClientProvider client={queryClient}>
     <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
       <TooltipProvider>
         <AuthProvider>
           <UiPreferencesProvider>
-            <Toaster />
-            <Sonner closeButton />
-            <ChatNotificationProvider>
-              <BrowserRouter>
-                <AppContent />
-              </BrowserRouter>
-            </ChatNotificationProvider>
+            <MotionPreferencesBridge>
+              <Toaster />
+              <Sonner closeButton />
+              <ChatNotificationProvider>
+                <BrowserRouter>
+                  <AppContent />
+                </BrowserRouter>
+              </ChatNotificationProvider>
+            </MotionPreferencesBridge>
           </UiPreferencesProvider>
         </AuthProvider>
       </TooltipProvider>

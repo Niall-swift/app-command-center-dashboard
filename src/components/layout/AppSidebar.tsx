@@ -135,7 +135,7 @@ function AppSidebarComponent({
     updatePreferences({ sidebarPinned: !isPinned });
   };
 
-  // Garante que o grupo da rota atual esteja aberto ao navegar
+  // Garante que o grupo da rota atual esteja aberto apenas quando a rota muda
   useEffect(() => {
     const activeGroup = SIDEBAR_NAV_GROUPS.find((g) =>
       g.items.some(
@@ -144,10 +144,12 @@ function AppSidebarComponent({
           Boolean(item.matchPrefixes?.some((prefix) => location.pathname.startsWith(prefix)))
       )
     );
-    if (activeGroup && !openGroups[activeGroup.id]) {
-      setOpenGroups((prev) => ({ ...prev, [activeGroup.id]: true }));
+    if (activeGroup) {
+      setOpenGroups((prev) =>
+        prev[activeGroup.id] ? prev : { ...prev, [activeGroup.id]: true }
+      );
     }
-  }, [location.pathname, openGroups]);
+  }, [location.pathname]);
 
   const toggleGroup = (groupId: string) => {
     setOpenGroups((prev) => {
@@ -348,8 +350,8 @@ function AppSidebarComponent({
     const rowPaddingClass = isMiniRail
       ? 'justify-center px-0 py-0 h-9 w-9 mx-auto rounded-xl'
       : isCompactDensity
-      ? 'justify-between gap-2 px-2.5 py-1.5 pr-7 rounded-xl text-[12.5px]'
-      : 'justify-between gap-2 px-3 py-2 pr-8 rounded-xl text-[13px]';
+      ? 'justify-between gap-2 px-2.5 py-2 pr-9 min-h-[44px] md:min-h-[34px] h-auto rounded-xl text-[12.5px]'
+      : 'justify-between gap-2 px-3 py-2.5 pr-9 min-h-[44px] md:min-h-[38px] h-auto rounded-xl text-[13px]';
 
     return (
       <SidebarMenuItem key={`${scopeKey}-${item.url}`}>
@@ -424,10 +426,10 @@ function AppSidebarComponent({
                   ? `Remover ${item.title} dos favoritos`
                   : `Fixar ${item.title} nos favoritos`
               }
-              className={`absolute right-1.5 z-20 h-6 w-6 rounded-md flex items-center justify-center transition-all ${
+              className={`absolute right-1.5 z-20 h-7 w-7 rounded-md flex items-center justify-center transition-all touch-manipulation ${
                 isStarred
                   ? 'text-amber-500 opacity-95 hover:opacity-100 hover:bg-amber-500/10'
-                  : 'text-muted-foreground opacity-0 group-hover/nav:opacity-75 hover:!opacity-100 hover:bg-black/5 dark:hover:bg-white/10'
+                  : 'text-muted-foreground opacity-55 md:opacity-0 md:group-hover/nav:opacity-75 hover:!opacity-100 hover:bg-black/5 dark:hover:bg-white/10'
               }`}
             >
               <Star
@@ -501,7 +503,7 @@ function AppSidebarComponent({
                 onClick={toggleSidebar}
                 title="Expandir menu lateral"
                 aria-label="Expandir menu lateral"
-                className={`h-7 w-8 rounded-lg flex items-center justify-center transition-colors ${textMuted} hover:bg-primary/10 hover:text-primary`}
+                className={`h-8 w-9 rounded-lg flex items-center justify-center transition-colors ${textMuted} hover:bg-primary/10 hover:text-primary`}
               >
                 <PanelLeftOpen className="w-3.5 h-3.5" />
               </button>
@@ -554,7 +556,7 @@ function AppSidebarComponent({
                       onClick={onOpenPersonalizeSidebar}
                       title="Personalizar estilo e itens da Sidebar"
                       aria-label="Personalizar barra lateral"
-                      className={`h-7 w-7 rounded-lg flex items-center justify-center transition-colors border border-transparent ${textMuted} hover:bg-primary/10 hover:text-primary`}
+                      className={`h-8 w-8 rounded-lg flex items-center justify-center transition-colors border border-transparent ${textMuted} hover:bg-primary/10 hover:text-primary`}
                     >
                       <SlidersHorizontal className="w-3.5 h-3.5" />
                     </button>
@@ -569,7 +571,7 @@ function AppSidebarComponent({
                         : 'Auto-recolhimento em 15s ativo (clique para fixar)'
                     }
                     aria-label={isPinned ? 'Desfixar menu lateral' : 'Fixar menu lateral'}
-                    className={`h-7 w-7 rounded-lg flex items-center justify-center transition-colors border ${
+                    className={`h-8 w-8 rounded-lg flex items-center justify-center transition-colors border ${
                       isPinned
                         ? 'bg-primary/15 text-primary border-primary/30'
                         : `${textMuted} border-transparent hover:bg-primary/10 hover:text-primary`
@@ -608,7 +610,8 @@ function AppSidebarComponent({
                       type="button"
                       onClick={() => setMenuQuery('')}
                       title="Limpar filtro"
-                      className={`h-5 w-5 rounded-md flex items-center justify-center ${textMuted} hover:text-foreground`}
+                      aria-label="Limpar filtro do menu"
+                      className={`h-7 w-7 rounded-md flex items-center justify-center ${textMuted} hover:text-foreground`}
                     >
                       <X className="w-3 h-3" />
                     </button>

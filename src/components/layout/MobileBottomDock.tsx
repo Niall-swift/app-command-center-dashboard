@@ -50,10 +50,13 @@ export function MobileBottomDock({ onOpenSearch }: MobileBottomDockProps) {
     },
   ].filter((item) => canAccessRoute(item.to));
 
+  const isWebViewRoute = location.pathname === '/ispfy/web';
+  if (isWebViewRoute) return null;
+
   return (
     <nav
       aria-label="Navegação rápida mobile"
-      className="md:hidden fixed bottom-3 left-3 right-3 z-40 rounded-2xl border border-border/80 bg-card/90 backdrop-blur-xl shadow-[0_12px_36px_-8px_rgba(15,23,42,0.35)] dark:shadow-[0_14px_40px_-8px_rgba(0,0,0,0.8)] px-1.5 py-1.5"
+      className="md:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 right-3 z-40 rounded-2xl border border-border/80 bg-card/90 backdrop-blur-xl shadow-[0_12px_36px_-8px_rgba(15,23,42,0.35)] dark:shadow-[0_14px_40px_-8px_rgba(0,0,0,0.8)] px-1.5 py-1.5"
     >
       <div
         className="grid gap-1"
@@ -66,7 +69,7 @@ export function MobileBottomDock({ onOpenSearch }: MobileBottomDockProps) {
               key={item.to}
               to={item.to}
               aria-current={item.isActive ? 'page' : undefined}
-              className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl transition-all ${
+              className={`relative flex min-h-[44px] flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl transition-all touch-manipulation ${
                 item.isActive
                   ? 'bg-primary/15 text-primary font-bold'
                   : 'text-muted-foreground hover:text-foreground hover:bg-secondary/60 font-medium'
@@ -100,7 +103,7 @@ export function MobileBottomDock({ onOpenSearch }: MobileBottomDockProps) {
           type="button"
           onClick={onOpenSearch}
           aria-label="Abrir busca global"
-          className="flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-muted-foreground hover:text-foreground hover:bg-secondary/60 font-medium transition-all"
+          className="flex min-h-[44px] flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-muted-foreground hover:text-foreground hover:bg-secondary/60 font-medium transition-all touch-manipulation"
         >
           <Search className="w-4 h-4" />
           <span className="text-[10px] leading-none">Buscar</span>

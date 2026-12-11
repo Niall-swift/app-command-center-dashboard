@@ -90,7 +90,7 @@ export function PwaAppBridge() {
   return (
     <div
       role="alert"
-      className="fixed bottom-4 left-4 z-50 flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-amber-950/95 text-amber-100 border border-amber-500/40 shadow-2xl backdrop-blur-md text-xs font-semibold"
+      className="fixed bottom-24 left-3 right-3 md:left-4 md:right-auto md:bottom-4 z-50 flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-amber-950/95 text-amber-100 border border-amber-500/40 shadow-2xl backdrop-blur-md text-xs font-semibold"
     >
       <WifiOff className="w-4 h-4 text-amber-400 shrink-0" />
       <span>Sem conexão com a internet — modo offline ativo</span>

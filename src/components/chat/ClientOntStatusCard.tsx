@@ -947,7 +947,7 @@ export const ClientOntStatusCard = React.memo(function ClientOntStatusCard({
                   <Button
                     size="sm"
                     variant="destructive"
-                    className="flex-1 h-7 text-[10px] font-bold"
+                    className="flex-1 h-8 text-[10px] font-bold"
                     disabled={runningAction !== null}
                     onClick={handleReboot}
                   >
@@ -961,7 +961,7 @@ export const ClientOntStatusCard = React.memo(function ClientOntStatusCard({
                   <Button
                     size="sm"
                     variant="outline"
-                    className="h-7 text-[10px]"
+                    className="h-8 text-[10px]"
                     onClick={() => setConfirmReboot(false)}
                   >
                     Cancelar
@@ -975,7 +975,7 @@ export const ClientOntStatusCard = React.memo(function ClientOntStatusCard({
                   <Button
                     size="sm"
                     variant="outline"
-                    className="h-7 text-[10px] font-bold gap-1"
+                    className="h-8 text-[10px] font-bold gap-1"
                     disabled={loadingDiag}
                     onClick={handleLoadLiveDiagnostics}
                     title="Consultar status ao vivo + histórico 7 dias + perfil na OLT"
@@ -990,7 +990,7 @@ export const ClientOntStatusCard = React.memo(function ClientOntStatusCard({
                   <Button
                     size="sm"
                     variant="outline"
-                    className="h-7 text-[10px] font-bold gap-1"
+                    className="h-8 text-[10px] font-bold gap-1"
                     disabled={loadingGraph}
                     onClick={handleToggleSignalGraph}
                     title="Exibir gráfico oficial de sinal óptico das últimas 24h"
@@ -1008,9 +1008,10 @@ export const ClientOntStatusCard = React.memo(function ClientOntStatusCard({
                   <Button
                     size="sm"
                     variant="outline"
-                    className="h-7 text-[10px] font-bold gap-1 hover:border-rose-500/40 hover:text-rose-600 dark:hover:text-rose-400"
+                    className="h-8 text-[10px] font-bold gap-1 border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-rose-500/15 hover:border-rose-500/40 hover:text-rose-700 dark:hover:text-rose-300"
                     disabled={runningAction !== null}
                     onClick={() => setConfirmReboot(true)}
+                    title="Reinicia o equipamento do cliente (~2 min offline). Pede confirmação."
                   >
                     <Zap className="w-3 h-3" />
                     Reiniciar ONT
@@ -1018,7 +1019,7 @@ export const ClientOntStatusCard = React.memo(function ClientOntStatusCard({
                   <Button
                     size="sm"
                     variant="outline"
-                    className="h-7 text-[10px] font-bold gap-1"
+                    className="h-8 text-[10px] font-bold gap-1"
                     disabled={runningAction !== null}
                     onClick={handleResync}
                     title="Ressincronizar configuração da ONT na OLT"
@@ -1036,9 +1037,9 @@ export const ClientOntStatusCard = React.memo(function ClientOntStatusCard({
                   <Button
                     size="sm"
                     variant="secondary"
-                    className="w-full h-7 text-[10px] font-bold gap-1.5 bg-primary/10 hover:bg-primary/20 text-primary border border-primary/20"
+                    className="w-full h-8 text-[10px] font-bold gap-1.5 bg-primary/10 hover:bg-primary/20 text-primary border border-primary/20"
                     onClick={() => onSendMessage(buildDiagnosticWhatsAppMessage(onu))}
-                    title="Envia uma orientação pronta no WhatsApp baseada no status real da ONT"
+                    title="Envia imediatamente no WhatsApp uma orientação pronta com base no status real da ONT"
                   >
                     <Send className="w-3 h-3" />
                     Enviar Diagnóstico no Chat

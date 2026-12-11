@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Input } from '@/components/ui/input';
@@ -10,6 +10,8 @@ import {
   CalendarDays,
   Check,
   CheckCircle2,
+  Eye,
+  EyeOff,
   Loader2,
   MapPin,
   ShieldCheck,
@@ -30,6 +32,7 @@ import {
   PUBLIC_CHAT_FORM_ENDPOINT,
   type ChatFormFieldType,
 } from '@/config/chatFormTemplates';
+import { isValidCpfOrCnpj } from '@/utils/cpfCnpjValidator';
 
 interface PublicFormField {
   key: string;
@@ -73,7 +76,9 @@ function getMobileInputHints(field: PublicFormField): {
     case 'email':
       return { inputMode: 'email', autoComplete: 'email', autoCapitalize: 'none', spellCheck: false };
     case 'cep':
-      return { inputMode: 'numeric', autoComplete: 'postal-code', maxLength: 9 };
+      return { inputMode: 'numeric', autoComplete: 'postal-code', maxLength: 10 };
+    case 'numero':
+      return { inputMode: 'numeric', autoComplete: 'off' };
     case 'rua':
       return { autoComplete: 'street-address', autoCapitalize: 'words' };
     case 'bairro':
@@ -98,11 +103,22 @@ export default function PublicChatForm() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [lookingUpCep, setLookingUpCep] = useState(false);
-  const [cepAutoFilled, setCepAutoFilled] = useState(false);
+  const [cepStatus, setCepStatus] = useState<'idle' | 'found' | 'not_found'>('idle');
+  const [showWifiPassword, setShowWifiPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [formConfig, setFormConfig] = useState<PublicFormConfig | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
   const [submittedOk, setSubmittedOk] = useState(false);
+  const cepAbortRef = useRef<AbortController | null>(null);
+  const autoFilledAddressRef = useRef<{ rua?: string; bairro?: string; cidade?: string }>({});
+  const errorBannerRef = useRef<HTMLDivElement | null>(null);
+
+  const showValidationError = (message: string) => {
+    setErrorMsg(message);
+    window.requestAnimationFrame(() => {
+      errorBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  };
 
   useEffect(() => {
     if (!id) {
@@ -167,7 +183,7 @@ export default function PublicChatForm() {
       }
 
       throw new Error(
-        'Formulário não encontrado ou o endpoint publicChatForm ainda não foi publicado no Firebase Functions.'
+        'Este formulário não foi encontrado ou o link já expirou. Solicite um novo link no nosso WhatsApp.'
       );
     };
 
@@ -206,34 +222,61 @@ export default function PublicChatForm() {
     setValues((prev) => ({ ...prev, [key]: nextValue }));
 
     if (key === 'cep') {
-      setCepAutoFilled(false);
+      setCepStatus('idle');
       const digits = nextValue.replace(/\D/g, '');
+      cepAbortRef.current?.abort();
+
       if (digits.length === 8) {
+        const controller = new AbortController();
+        cepAbortRef.current = controller;
         setLookingUpCep(true);
         try {
-          const resp = await fetch(`https://viacep.com.br/ws/${digits}/json/`);
+          const resp = await fetch(`https://viacep.com.br/ws/${digits}/json/`, {
+            signal: controller.signal,
+          });
           const cepData = (await resp.json().catch(() => null)) as
             | { logradouro?: string; bairro?: string; localidade?: string; uf?: string; erro?: boolean }
             | null;
+          if (controller.signal.aborted) return;
+
           if (cepData && !cepData.erro) {
             const formattedCity = cepData.localidade
               ? cepData.uf
                 ? `${cepData.localidade} - ${cepData.uf}`
                 : cepData.localidade
               : '';
-            setValues((prev) => ({
-              ...prev,
-              ...(cepData.logradouro && !prev.rua ? { rua: cepData.logradouro } : {}),
-              ...(cepData.bairro && !prev.bairro ? { bairro: cepData.bairro } : {}),
-              ...(formattedCity && !prev.cidade ? { cidade: formattedCity } : {}),
-            }));
-            setCepAutoFilled(true);
+            const prevAuto = autoFilledAddressRef.current;
+            setValues((prev) => {
+              const canOverwriteRua = !prev.rua || prev.rua === prevAuto.rua;
+              const canOverwriteBairro = !prev.bairro || prev.bairro === prevAuto.bairro;
+              const canOverwriteCidade = !prev.cidade || prev.cidade === prevAuto.cidade;
+              return {
+                ...prev,
+                ...(cepData.logradouro && canOverwriteRua ? { rua: cepData.logradouro } : {}),
+                ...(cepData.bairro && canOverwriteBairro ? { bairro: cepData.bairro } : {}),
+                ...(formattedCity && canOverwriteCidade ? { cidade: formattedCity } : {}),
+              };
+            });
+            autoFilledAddressRef.current = {
+              rua: cepData.logradouro || undefined,
+              bairro: cepData.bairro || undefined,
+              cidade: formattedCity || undefined,
+            };
+            setCepStatus('found');
+          } else {
+            setCepStatus('not_found');
           }
-        } catch {
-          // ignore ViaCEP offline error
+        } catch (err) {
+          if (!(err instanceof DOMException && err.name === 'AbortError')) {
+            setCepStatus('not_found');
+          }
         } finally {
-          setLookingUpCep(false);
+          if (!controller.signal.aborted) {
+            setLookingUpCep(false);
+          }
         }
+      } else {
+        setLookingUpCep(false);
       }
     }
   };
@@ -242,11 +285,42 @@ export default function PublicChatForm() {
     e.preventDefault();
     if (!id || !formConfig) return;
 
+    const cleanValues: Record<string, string> = {};
+    for (const [k, v] of Object.entries(values)) {
+      cleanValues[k] = String(v || '').trim();
+    }
+
     for (const field of formConfig.fields) {
-      const val = String(values[field.key] || '').trim();
+      const val = cleanValues[field.key] || '';
       if (field.required && !val) {
-        setErrorMsg(`Por favor, preencha o campo "${field.label}".`);
+        showValidationError(`Por favor, preencha o campo "${field.label}".`);
         return;
+      }
+      if (val && field.key === 'telefone') {
+        const phoneDigits = val.replace(/\D/g, '');
+        if (phoneDigits.length < 10) {
+          showValidationError('Informe um WhatsApp/telefone válido com DDD.');
+          return;
+        }
+      }
+      if (val && field.key === 'cpfCnpj') {
+        const docDigits = val.replace(/\D/g, '');
+        if (docDigits.length === 11 || docDigits.length === 14) {
+          if (!isValidCpfOrCnpj(docDigits)) {
+            showValidationError('O CPF ou CNPJ informado parece inválido. Confira os dígitos.');
+            return;
+          }
+        } else if (field.required) {
+          showValidationError('Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.');
+          return;
+        }
+      }
+      if (val && field.key === 'cep') {
+        const cepDigits = val.replace(/\D/g, '');
+        if (cepDigits.length !== 8 && field.required) {
+          showValidationError('Informe um CEP válido com 8 dígitos.');
+          return;
+        }
       }
       const minLen =
         typeof field.minLength === 'number'
@@ -255,12 +329,12 @@ export default function PublicChatForm() {
           ? 8
           : 0;
       if (val && minLen > 0 && val.length < minLen) {
-        setErrorMsg(`O campo "${field.label}" deve ter no mínimo ${minLen} caracteres.`);
+        showValidationError(`O campo "${field.label}" deve ter no mínimo ${minLen} caracteres.`);
         return;
       }
     }
-    if (String(values.wifiNome || '').trim() && String(values.wifiSenha || '').trim().length < 8) {
-      setErrorMsg('Informe uma Senha do Wi-Fi com no mínimo 8 caracteres.');
+    if (cleanValues.wifiNome && (cleanValues.wifiSenha || '').length < 8) {
+      showValidationError('Informe uma Senha do Wi-Fi com no mínimo 8 caracteres.');
       return;
     }
 
@@ -274,7 +348,7 @@ export default function PublicChatForm() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             id,
-            answers: values,
+            answers: cleanValues,
           }),
         });
         const data = (await resp.json().catch(() => null)) as
@@ -366,7 +440,7 @@ export default function PublicChatForm() {
           endpointHandled = true;
         } else {
           throw new Error(
-            'Não foi possível concluir o envio porque a Cloud Function "publicChatForm" ainda não foi publicada no Firebase.'
+            'Não foi possível concluir o envio agora. Verifique sua conexão e tente novamente ou fale no WhatsApp.'
           );
         }
       }
@@ -375,11 +449,22 @@ export default function PublicChatForm() {
         setSubmittedOk(true);
       }
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Erro ao enviar formulário.');
+      showValidationError(err instanceof Error ? err.message : 'Erro ao enviar formulário.');
     } finally {
       setSubmitting(false);
     }
   };
+
+  const progressSummary = useMemo(() => {
+    const fields = formConfig?.fields || [];
+    const targetFields = fields.some((f) => f.required)
+      ? fields.filter((f) => f.required)
+      : fields;
+    const total = targetFields.length;
+    const filled = targetFields.filter((f) => String(values[f.key] || '').trim().length > 0).length;
+    const percent = total > 0 ? Math.round((filled / total) * 100) : 0;
+    return { total, filled, percent };
+  }, [formConfig?.fields, values]);
 
   const groupedSections = useMemo(() => {
     const fields = formConfig?.fields || [];
@@ -530,34 +615,56 @@ export default function PublicChatForm() {
     }
 
     const mobileHints = getMobileInputHints(field);
+    const isWifiPwd = field.key === 'wifiSenha';
 
     return (
-      <Input
-        type={
-          field.type === 'email'
-            ? 'email'
-            : field.type === 'tel'
-            ? 'tel'
-            : 'text'
-        }
-        value={values[field.key] || ''}
-        onChange={(e) => void handleFieldChange(field.key, e.target.value)}
-        placeholder={field.placeholder}
-        required={field.required}
-        minLength={field.minLength ?? (field.key === 'wifiSenha' ? 8 : undefined)}
-        inputMode={mobileHints.inputMode}
-        autoComplete={mobileHints.autoComplete}
-        autoCapitalize={mobileHints.autoCapitalize}
-        autoCorrect={mobileHints.autoCorrect}
-        spellCheck={mobileHints.spellCheck}
-        maxLength={mobileHints.maxLength}
-        className="h-12 sm:h-11 rounded-xl border-slate-200/90 bg-white px-3.5 text-[16px] sm:text-[14px] text-slate-900 placeholder:text-slate-400 shadow-[0_1px_2px_rgba(0,0,0,0.03)] focus-visible:ring-2 focus-visible:ring-[#0071E3]/30 focus-visible:border-[#0071E3] transition-all touch-manipulation"
-      />
+      <div className="relative">
+        <Input
+          type={
+            isWifiPwd
+              ? showWifiPassword
+                ? 'text'
+                : 'password'
+              : field.type === 'email'
+              ? 'email'
+              : field.type === 'tel'
+              ? 'tel'
+              : 'text'
+          }
+          value={values[field.key] || ''}
+          onChange={(e) => void handleFieldChange(field.key, e.target.value)}
+          placeholder={field.placeholder}
+          required={field.required}
+          minLength={field.minLength ?? (field.key === 'wifiSenha' ? 8 : undefined)}
+          inputMode={mobileHints.inputMode}
+          autoComplete={mobileHints.autoComplete}
+          autoCapitalize={mobileHints.autoCapitalize}
+          autoCorrect={mobileHints.autoCorrect}
+          spellCheck={mobileHints.spellCheck}
+          maxLength={mobileHints.maxLength}
+          className={`h-12 sm:h-11 rounded-xl border-slate-200/90 bg-white px-3.5 ${
+            isWifiPwd ? 'pr-11' : ''
+          } text-[16px] sm:text-[14px] text-slate-900 placeholder:text-slate-400 shadow-[0_1px_2px_rgba(0,0,0,0.03)] focus-visible:ring-2 focus-visible:ring-[#0071E3]/30 focus-visible:border-[#0071E3] transition-all touch-manipulation`}
+        />
+        {isWifiPwd && (
+          <button
+            type="button"
+            onClick={() => setShowWifiPassword((prev) => !prev)}
+            aria-label={showWifiPassword ? 'Ocultar senha do Wi-Fi' : 'Mostrar senha do Wi-Fi'}
+            className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors touch-manipulation"
+          >
+            {showWifiPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+          </button>
+        )}
+      </div>
     );
   };
 
   return (
-    <div className="min-h-[100dvh] bg-[#F5F5F7] text-[#1D1D1F] relative overflow-x-hidden px-3 pt-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:py-10 sm:px-4 flex flex-col items-center justify-start sm:justify-center">
+    <div
+      data-theme-lock="light"
+      className="min-h-[100dvh] bg-[#F5F5F7] text-[#1D1D1F] relative overflow-x-hidden px-3 pt-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:py-10 sm:px-4 flex flex-col items-center justify-start sm:justify-center"
+    >
       {/* Brilho ambiente sutil estilo Apple */}
       <div className="pointer-events-none fixed inset-0 overflow-hidden">
         <div className="absolute -top-40 left-1/2 -translate-x-1/2 w-[720px] h-[420px] rounded-full bg-[#2E3192]/[0.07] blur-3xl" />
@@ -586,7 +693,7 @@ export default function PublicChatForm() {
         </div>
 
         {/* Cartão Principal Translúcido Estilo Apple */}
-        <div className="rounded-[24px] sm:rounded-[28px] bg-white/92 backdrop-blur-2xl border border-black/[0.07] shadow-[0_24px_60px_-15px_rgba(0,0,0,0.09)] overflow-hidden">
+        <div className="rounded-[24px] sm:rounded-[28px] bg-white/[0.94] backdrop-blur-2xl border border-black/[0.07] shadow-[0_24px_60px_-15px_rgba(0,0,0,0.09)] overflow-hidden">
           {loading ? (
             <div className="px-6 py-16 text-center space-y-3">
               <Loader2 className="w-7 h-7 animate-spin text-[#2E3192] mx-auto" />
@@ -600,7 +707,7 @@ export default function PublicChatForm() {
               animate={{ opacity: 1, scale: 1 }}
               className="px-6 py-12 sm:px-10 text-center space-y-4"
             >
-              <div className="w-16 h-16 rounded-full bg-emerald-500/12 border border-emerald-500/25 flex items-center justify-center mx-auto">
+              <div className="w-16 h-16 rounded-full bg-emerald-500/[0.12] border border-emerald-500/25 flex items-center justify-center mx-auto">
                 <CheckCircle2 className="w-9 h-9 text-emerald-600" />
               </div>
               <div className="space-y-1.5">
@@ -612,10 +719,37 @@ export default function PublicChatForm() {
                   instantes nossa equipe dará continuidade por lá.
                 </p>
               </div>
+              {(values.nome || values.plano || values.vencimento || values.bairro || values.cidade) && (
+                <div className="mx-auto max-w-sm rounded-2xl border border-black/[0.06] bg-[#F5F5F7]/80 p-3.5 text-left text-xs space-y-1.5">
+                  {values.nome && (
+                    <p className="text-[#1D1D1F]">
+                      <span className="text-[#6E6E73]">Titular:</span> <strong>{values.nome}</strong>
+                    </p>
+                  )}
+                  {values.plano && (
+                    <p className="text-[#1D1D1F]">
+                      <span className="text-[#6E6E73]">Plano escolhido:</span>{' '}
+                      <strong>{values.plano}</strong>
+                    </p>
+                  )}
+                  {values.vencimento && (
+                    <p className="text-[#1D1D1F]">
+                      <span className="text-[#6E6E73]">Vencimento:</span>{' '}
+                      <strong>Dia {values.vencimento}</strong>
+                    </p>
+                  )}
+                  {(values.bairro || values.cidade) && (
+                    <p className="text-[#1D1D1F]">
+                      <span className="text-[#6E6E73]">Região:</span>{' '}
+                      <strong>{[values.bairro, values.cidade].filter(Boolean).join(' • ')}</strong>
+                    </p>
+                  )}
+                </div>
+              )}
             </motion.div>
           ) : !formConfig ? (
             <div className="px-6 py-14 text-center space-y-3">
-              <div className="w-12 h-12 rounded-2xl bg-amber-500/12 flex items-center justify-center mx-auto">
+              <div className="w-12 h-12 rounded-2xl bg-amber-500/[0.12] flex items-center justify-center mx-auto">
                 <AlertTriangle className="w-6 h-6 text-amber-600" />
               </div>
               <h2 className="text-base font-bold text-[#1D1D1F]">Formulário indisponível</h2>
@@ -625,20 +759,43 @@ export default function PublicChatForm() {
             </div>
           ) : (
             <>
-              <div className="px-4 pt-5 pb-4 sm:px-8 sm:pt-7 sm:pb-5 border-b border-black/[0.06] bg-gradient-to-b from-white to-[#FAFAFC]">
-                <h1 className="text-[19px] sm:text-2xl font-bold tracking-tight text-[#1D1D1F] leading-snug">
-                  {formConfig.title}
-                </h1>
-                {formConfig.description && (
-                  <p className="text-[13px] sm:text-sm text-[#6E6E73] mt-1 leading-relaxed">
-                    {formConfig.description}
-                  </p>
+              <div className="px-4 pt-5 pb-4 sm:px-8 sm:pt-7 sm:pb-5 border-b border-black/[0.06] bg-gradient-to-b from-white to-[#FAFAFC] space-y-3">
+                <div>
+                  <h1 className="text-[19px] sm:text-2xl font-bold tracking-tight text-[#1D1D1F] leading-snug">
+                    {formConfig.title}
+                  </h1>
+                  {formConfig.description && (
+                    <p className="text-[13px] sm:text-sm text-[#6E6E73] mt-1 leading-relaxed">
+                      {formConfig.description}
+                    </p>
+                  )}
+                </div>
+
+                {progressSummary.total > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex items-center justify-between text-[11px] font-medium text-[#6E6E73]">
+                      <span>Progresso do preenchimento</span>
+                      <span className="tabular-nums font-semibold text-[#1D1D1F]">
+                        {progressSummary.filled} de {progressSummary.total} ({progressSummary.percent}%)
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-black/[0.07] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[#2E3192] transition-all duration-300"
+                        style={{ width: `${progressSummary.percent}%` }}
+                      />
+                    </div>
+                  </div>
                 )}
               </div>
 
-              <form onSubmit={(e) => void handleSubmit(e)} className="p-3.5 sm:p-8 space-y-4 sm:space-y-5">
+              <form onSubmit={(e) => void handleSubmit(e)} noValidate className="p-3.5 sm:p-8 space-y-4 sm:space-y-5">
                 {errorMsg && (
-                  <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200/80 text-xs font-medium text-rose-700 flex items-center gap-2.5">
+                  <div
+                    ref={errorBannerRef}
+                    role="alert"
+                    className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200/80 text-xs font-medium text-rose-700 flex items-center gap-2.5"
+                  >
                     <AlertTriangle className="w-4 h-4 shrink-0 text-rose-500" />
                     <span>{errorMsg}</span>
                   </div>
@@ -686,9 +843,14 @@ export default function PublicChatForm() {
                                     Buscando CEP...
                                   </span>
                                 )}
-                                {field.key === 'cep' && !lookingUpCep && cepAutoFilled && (
+                                {field.key === 'cep' && !lookingUpCep && cepStatus === 'found' && (
                                   <span className="text-[11px] font-medium text-emerald-600">
                                     Endereço preenchido
+                                  </span>
+                                )}
+                                {field.key === 'cep' && !lookingUpCep && cepStatus === 'not_found' && (
+                                  <span className="text-[11px] font-medium text-amber-600">
+                                    CEP não encontrado — informe manualmente
                                   </span>
                                 )}
                                 {(field.key === 'wifiSenha' || field.minLength) && (

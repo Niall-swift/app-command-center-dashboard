@@ -9,6 +9,7 @@ import {
 } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   Activity,
@@ -168,7 +169,19 @@ export const RealtimeOfflinePanel: React.FC = () => {
             value="offline_now"
             className="mt-0 flex-1 max-h-[300px] overflow-y-auto divide-y divide-border/70 border border-border rounded-xl"
           >
-            {desconectadosAgora.length === 0 ? (
+            {!dadosRegiao ? (
+              <div className="p-3 space-y-3" aria-label="Carregando clientes desconectados">
+                {[0, 1, 2, 3].map((idx) => (
+                  <div key={idx} className="flex items-center justify-between gap-2">
+                    <div className="space-y-1.5 flex-1">
+                      <Skeleton className="h-3.5 w-44" />
+                      <Skeleton className="h-3 w-28" />
+                    </div>
+                    <Skeleton className="h-7 w-16 rounded-md" />
+                  </div>
+                ))}
+              </div>
+            ) : desconectadosAgora.length === 0 ? (
               <div className="p-6 text-center text-xs text-emerald-600 dark:text-emerald-400 font-medium">
                 Nenhum cliente ativo desconectado no momento!
               </div>
