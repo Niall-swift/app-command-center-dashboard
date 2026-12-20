@@ -1,6 +1,6 @@
 /**
  * Mapa centralizado de importações lazy por rota para pré-carregamento (prefetch)
- * no hover/foco da Sidebar e da Busca Global (Ctrl+K), tornando a navegação instantânea.
+ * no hover/foco da Sidebar, Busca Global (Ctrl+K) e aquecimento ocioso pós-login.
  */
 const ROUTE_LOADERS: Record<string, () => Promise<unknown>> = {
   '/': () => import('@/pages/Dashboard'),
@@ -36,24 +36,89 @@ const ROUTE_LOADERS: Record<string, () => Promise<unknown>> = {
 };
 
 const prefetchedRoutes = new Set<string>();
+const loadedRoutes = new Set<string>();
 
-export function prefetchRoute(url: string): void {
+function resolveLoaderKey(url: string): string {
   const basePath = url.split('?')[0];
-  const loaderKey = basePath.startsWith('/ispfy/cliente/')
-    ? '/ispfy/cliente'
-    : basePath;
+  return basePath.startsWith('/ispfy/cliente/') ? '/ispfy/cliente' : basePath;
+}
 
-  if (prefetchedRoutes.has(loaderKey)) return;
+export function isRoutePrefetched(url: string): boolean {
+  return loadedRoutes.has(resolveLoaderKey(url));
+}
+
+export function prefetchRoute(url: string): Promise<void> {
+  const loaderKey = resolveLoaderKey(url);
+  if (prefetchedRoutes.has(loaderKey)) return Promise.resolve();
 
   const loader =
     loaderKey === '/ispfy/cliente'
       ? () => import('@/pages/ISPFYClientDetails')
       : ROUTE_LOADERS[loaderKey];
 
-  if (!loader) return;
+  if (!loader) return Promise.resolve();
 
   prefetchedRoutes.add(loaderKey);
-  void loader().catch(() => {
-    prefetchedRoutes.delete(loaderKey);
+  return loader()
+    .then(() => {
+      loadedRoutes.add(loaderKey);
+    })
+    .catch(() => {
+      prefetchedRoutes.delete(loaderKey);
+    });
+}
+
+// Mantém apenas as 2 rotas centrais no aquecimento ocioso; demais telas fazem prefetch instantâneo no hover/foco do menu.
+const PRIORITY_ROUTES = [
+  '/',
+  '/chat',
+];
+
+let warmedUpOnce = false;
+
+/**
+ * Pré-carrega discretamente apenas as telas principais quando a aba está ociosa,
+ * evitando competir com a pintura inicial e com rotas pesadas (Recharts/PDF/Massa).
+ */
+export function warmupPriorityRoutes(canAccessRoute: (url: string) => boolean): () => void {
+  if (warmedUpOnce) return () => undefined;
+
+  const nav = navigator as Navigator & {
+    connection?: { saveData?: boolean; effectiveType?: string };
+  };
+  if (
+    nav.connection?.saveData ||
+    nav.connection?.effectiveType === '2g' ||
+    nav.connection?.effectiveType === 'slow-2g'
+  ) {
+    return () => undefined;
+  }
+
+  warmedUpOnce = true;
+  const targets = PRIORITY_ROUTES.filter((url) => canAccessRoute(url));
+  const timers: number[] = [];
+
+  const scheduleIdle = (fn: () => void, delayMs: number) => {
+    const t = window.setTimeout(() => {
+      const w = window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      };
+      if (typeof w.requestIdleCallback === 'function') {
+        w.requestIdleCallback(fn, { timeout: 3500 });
+      } else {
+        fn();
+      }
+    }, delayMs);
+    timers.push(t);
+  };
+
+  targets.forEach((url, index) => {
+    scheduleIdle(() => {
+      void prefetchRoute(url);
+    }, 3200 + index * 1200);
   });
+
+  return () => {
+    timers.forEach((t) => window.clearTimeout(t));
+  };
 }

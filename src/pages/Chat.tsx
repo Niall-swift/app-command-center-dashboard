@@ -634,6 +634,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
   const lastMarkedReadRef = useRef<Record<string, string>>({});
   const manualUnreadRef = useRef<Set<string>>(new Set());
   const lastScrolledClientRef = useRef<string | null>(null);
+  const hasLoadedClientsRef = useRef(false);
 
   // Refs sincronizadas para manter callbacks 100% estáveis (evita re-renderizar bolhas e ClientInfoCard)
   const selectedClientRef = useRef<Client | null>(selectedClient);
@@ -655,8 +656,9 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
     testNotification,
   } = useNotifications();
 
-  // Sincroniza "Bot Global nos Chats" em tempo real com settings/ispfy_automations (fonte única no servidor)
+  // Sincroniza "Bot Global nos Chats" em tempo real com settings/ispfy_automations (pausado quando aba do Chat está oculta)
   useEffect(() => {
+    if (!isRouteActive) return;
     const automationsRef = doc(db, 'settings', 'ispfy_automations');
     const unsub = onSnapshot(automationsRef, (snap) => {
       const data = snap.exists() ? snap.data() : {};
@@ -665,7 +667,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
       localStorage.setItem('globalAiEnabled', next.toString());
     });
     return () => unsub();
-  }, []);
+  }, [isRouteActive]);
 
   const handleToggleGlobalAi = useCallback(
     async (nextValue: boolean) => {
@@ -706,9 +708,12 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
     };
   }, [stagedMedia]);
 
-  // 1. Listener da lista de conversas (paginado para economia de leituras no Firestore)
+  // 1. Listener da lista de conversas (paginado e pausado quando fora de /chat)
   useEffect(() => {
-    setLoading(true);
+    if (!isRouteActive) return;
+    if (!hasLoadedClientsRef.current) {
+      setLoading(true);
+    }
     const chatRef = collection(db, 'chat');
     const q = query(chatRef, orderBy('lastMessageTime', 'desc'), limit(clientLimit));
 
@@ -720,6 +725,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
           .map((docSnap) => mapChatDocumentToClient(docSnap.id, docSnap.data()))
           .sort((a, b) => b.lastMessageTime.getTime() - a.lastMessageTime.getTime());
 
+        hasLoadedClientsRef.current = true;
         setClients(clientsData);
         setLoading(false);
 
@@ -748,7 +754,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
     );
 
     return unsubscribe;
-  }, [clientLimit]);
+  }, [clientLimit, isRouteActive]);
 
   // Debounce da busca e carregamento sob demanda de todo o histórico do Firestore para conversas antigas
   useEffect(() => {
@@ -865,7 +871,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
   // Escuta presença em tempo real do chat aberto mesmo se vier de conversa antiga fora dos Top N
   useEffect(() => {
     const activeId = selectedClient?.id;
-    if (!activeId) return;
+    if (!activeId || !isRouteActive) return;
     const unsub = onSnapshot(doc(db, 'chat', activeId), (snap) => {
       if (!snap.exists()) return;
       const d = snap.data();
@@ -900,10 +906,11 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
       });
     });
     return () => unsub();
-  }, [selectedClient?.id]);
+  }, [selectedClient?.id, isRouteActive]);
 
   // Expiração automática exata do indicador "digitando..." caso o contato feche o WhatsApp
   useEffect(() => {
+    if (!isRouteActive) return;
     const now = Date.now();
     let nextExpiry = Infinity;
     for (const c of clients) {
@@ -920,7 +927,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
       setPresenceNowMs(Date.now());
     }, delay);
     return () => window.clearTimeout(timerId);
-  }, [clients, selectedClient, presenceNowMs]);
+  }, [clients, selectedClient, presenceNowMs, isRouteActive]);
 
   const selectedPresenceActivity = useMemo(
     () => getActiveChatPresenceActivity(selectedClient, presenceNowMs),
@@ -1062,12 +1069,15 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
     void handleSyncWhatsAppGroups(true);
   }, [loading, handleSyncWhatsAppGroups]);
 
-  // 2. Listener de mensagens da conversa ativa
+  // 2. Listener de mensagens da conversa ativa (pausado quando usuário navega para fora de /chat)
   const selectedClientId = selectedClient?.id ?? null;
 
   useEffect(() => {
-    if (unsubscribeRef.current) unsubscribeRef.current();
-    if (!selectedClientId) return;
+    if (unsubscribeRef.current) {
+      unsubscribeRef.current();
+      unsubscribeRef.current = null;
+    }
+    if (!selectedClientId || !isRouteActive) return;
 
     const mensagensRef = collection(db, 'chat', selectedClientId, 'mensagens');
     const q = query(mensagensRef, orderBy('timestamp', 'desc'), limit(messageLimit));
@@ -1161,9 +1171,12 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
     });
 
     return () => {
-      if (unsubscribeRef.current) unsubscribeRef.current();
+      if (unsubscribeRef.current) {
+        unsubscribeRef.current();
+        unsubscribeRef.current = null;
+      }
     };
-  }, [selectedClientId, messageLimit]);
+  }, [selectedClientId, messageLimit, isRouteActive]);
 
   // O atendimento autônomo do Josué IA é executado exclusivamente pelo webhook do servidor (sem loop duplicado no navegador).
 
@@ -2332,25 +2345,23 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
     return null;
   }, [selectedClient, currentMessages]);
 
-  const handleOpenCreateIspfyFromMessage = useCallback(
-    (msg: Message) => {
-      if (!selectedClient) return;
-      const seed = extractFormSeedFromMessage(msg, {
-        nome: isGenericChatName(selectedClient.name) ? '' : selectedClient.name,
-        telefone: selectedClient.phone || selectedClient.id,
-      });
-      setNewIspfySeed(seed);
-      setNewIspfyFormContext({
-        chatId: selectedClient.id,
-        messageId: msg.id,
-        formId: msg.formSubmission?.formId,
-        registrationId: msg.formSubmission?.registrationId || undefined,
-        templateKey: msg.formSubmission?.templateKey || 'instalacao',
-      });
-      setShowNewIspfyModal(true);
-    },
-    [selectedClient]
-  );
+  const handleOpenCreateIspfyFromMessage = useCallback((msg: Message) => {
+    const current = selectedClientRef.current;
+    if (!current) return;
+    const seed = extractFormSeedFromMessage(msg, {
+      nome: isGenericChatName(current.name) ? '' : current.name,
+      telefone: current.phone || current.id,
+    });
+    setNewIspfySeed(seed);
+    setNewIspfyFormContext({
+      chatId: current.id,
+      messageId: msg.id,
+      formId: msg.formSubmission?.formId,
+      registrationId: msg.formSubmission?.registrationId || undefined,
+      templateKey: msg.formSubmission?.templateKey || 'instalacao',
+    });
+    setShowNewIspfyModal(true);
+  }, []);
 
   const handleOpenCreateIspfyFromChat = useCallback(() => {
     if (!selectedClient) return;
@@ -2386,11 +2397,11 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
   );
 
   return (
-    <PageTransition>
-      <div className="flex h-[calc(100vh-148px)] md:h-[calc(100vh-112px)] overflow-hidden gap-3 relative">
+    <PageTransition className="flex-1 min-h-0 w-full flex flex-col overflow-hidden">
+      <div className="flex flex-1 h-full min-h-0 w-full overflow-hidden gap-3 relative">
         {/* Coluna Esquerda — Lista de Conversas WhatsApp */}
         <div
-          className={`w-full shrink-0 ${
+          className={`w-full shrink-0 min-h-0 min-w-0 ${
             workspacePrefs.listWidth === 'compact'
               ? 'lg:w-64'
               : workspacePrefs.listWidth === 'wide'
@@ -2646,7 +2657,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
             </div>
 
             {workspacePrefs.showTagFilterBar && (
-              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5">
+              <div className="flex items-center gap-1 overflow-x-auto overscroll-x-contain no-scrollbar pb-0.5">
                 {(
                   [
                     { id: 'all', label: 'Todos' },
@@ -2694,7 +2705,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
             )}
           </div>
 
-          <div className="flex-1 overflow-y-auto custom-scrollbar p-2 space-y-1">
+          <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain custom-scrollbar p-2 space-y-1">
             {loading && clients.length === 0 ? (
               <div className="p-6 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -2779,7 +2790,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
           className={`${selectedClient ? 'flex' : 'hidden lg:flex'
-            } flex-1 min-w-0 flex-col bg-card rounded-2xl shadow-sm border border-border/80 overflow-hidden relative`}
+            } flex-1 min-w-0 min-h-0 flex-col bg-card rounded-2xl shadow-sm border border-border/80 overflow-hidden relative`}
         >
           {/* Overlay de Drag & Drop de arquivos */}
           <AnimatePresence>
@@ -2806,7 +2817,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
           {selectedClient ? (
             <>
               {/* Cabeçalho do Chat */}
-              <div className="px-4 py-3.5 border-b border-border/60 flex items-center justify-between gap-2 bg-card/90 backdrop-blur-md z-10">
+              <div className="px-4 py-3.5 border-b border-border/60 flex items-center justify-between gap-2 bg-card/95 backdrop-blur-sm z-10">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <Button
                     variant="ghost"
@@ -3338,7 +3349,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
                 <div
                   ref={messagesScrollRef}
                   onScroll={handleMessagesScroll}
-                  className={`flex-1 overflow-y-auto px-4 sm:px-6 pt-11 pb-5 custom-scrollbar ${
+                  className={`flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain px-4 sm:px-6 pt-11 pb-5 custom-scrollbar ${
                     workspacePrefs.wallpaper === 'clean'
                       ? 'bg-background/35'
                       : workspacePrefs.wallpaper === 'soft'
@@ -3494,7 +3505,7 @@ export default function Chat({ isRouteActive = true }: ChatProps = {}) {
             <div
               className={`fixed inset-y-4 right-4 z-40 w-[min(340px,calc(100vw-2rem))] bg-card/95 backdrop-blur-xl p-3 rounded-2xl border border-border shadow-2xl xl:static xl:z-auto ${
                 workspacePrefs.rightWidth === 'wide' ? 'xl:w-96' : 'xl:w-80'
-              } xl:shrink-0 xl:bg-transparent xl:backdrop-blur-none xl:p-0 xl:border-0 xl:shadow-none flex flex-col gap-3 overflow-y-auto custom-scrollbar pb-2`}
+              } xl:min-h-0 xl:shrink-0 xl:bg-transparent xl:backdrop-blur-none xl:p-0 xl:border-0 xl:shadow-none flex flex-col gap-3 overflow-y-auto overflow-x-hidden overscroll-contain custom-scrollbar pb-2`}
             >
               <ClientInfoCard
                 clientId={selectedClient.id}

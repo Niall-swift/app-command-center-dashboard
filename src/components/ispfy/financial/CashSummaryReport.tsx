@@ -1,19 +1,36 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowDownCircle, ArrowUpCircle, Search } from '@/components/icons';
+import {
+  ArrowDownCircle,
+  ArrowUpCircle,
+  ArrowUpRight,
+  CalendarDays,
+  Download,
+  Search,
+  X,
+} from '@/components/icons';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { SpotlightCard } from '@/components/ui/aceternity';
 import type { ISPFYCashMovementData } from '@/types/ispfy';
+import { formatMoney, getLocalTodayIso } from './financialFormatters';
+
+export type ExtratoScopeFilter = 'all' | 'today' | 'inflow' | 'outflow';
 
 interface CashSummaryReportProps {
   movements: ISPFYCashMovementData[];
   loading: boolean;
   selectedCaixaId: string;
   onRefresh: () => void;
+  periodDays?: number;
+  privacyMode?: boolean;
+  scope?: ExtratoScopeFilter;
+  onScopeChange?: (scope: ExtratoScopeFilter) => void;
+  selectedDateFilter?: string | null;
+  onClearDateFilter?: () => void;
+  onOpenClient?: (clienteId: string) => void;
 }
-
-const BRL = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 
 function formatMovementDate(raw?: string): string {
   if (!raw) return '—';
@@ -24,36 +41,97 @@ function formatMovementDate(raw?: string): string {
   return timePart && timePart !== '00:00:00' ? `${brDate} ${timePart.slice(0, 5)}` : brDate;
 }
 
+function matchesDdMmDate(rawData?: string, ddMm?: string | null): boolean {
+  if (!ddMm || !rawData) return true;
+  const datePart = String(rawData).trim().split(' ')[0];
+  const parts = datePart.split('-');
+  if (parts.length !== 3) return false;
+  return `${parts[2]}/${parts[1]}` === ddMm;
+}
+
 export const CashSummaryReport: React.FC<CashSummaryReportProps> = ({
   movements,
   loading,
+  periodDays = 30,
+  privacyMode = false,
+  scope: controlledScope,
+  onScopeChange,
+  selectedDateFilter = null,
+  onClearDateFilter,
+  onOpenClient,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
+  const [internalScope, setInternalScope] = useState<ExtratoScopeFilter>('all');
+  const [visibleLimit, setVisibleLimit] = useState(100);
+
+  const activeScope = controlledScope ?? internalScope;
+  const setActiveScope = (next: ExtratoScopeFilter) => {
+    setInternalScope(next);
+    onScopeChange?.(next);
+    setVisibleLimit(100);
+  };
+
+  const todayIso = getLocalTodayIso();
+  const hasOutflow = useMemo(() => movements.some((m) => m.tipo === 'S'), [movements]);
+  const todayCount = useMemo(
+    () => movements.filter((m) => String(m.data || '').startsWith(todayIso)).length,
+    [movements, todayIso]
+  );
 
   const filteredMovements = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    if (!q) return movements;
-    return movements.filter(
-      (m) =>
+    return movements.filter((m) => {
+      if (selectedDateFilter && !matchesDdMmDate(m.data, selectedDateFilter)) return false;
+      if (activeScope === 'today' && !String(m.data || '').startsWith(todayIso)) return false;
+      if (activeScope === 'inflow' && m.tipo !== 'E') return false;
+      if (activeScope === 'outflow' && m.tipo !== 'S') return false;
+      if (!q) return true;
+      return (
         String(m.historico || '').toLowerCase().includes(q) ||
         String(m.documento || '').toLowerCase().includes(q) ||
         String(m.data || '').toLowerCase().includes(q) ||
         String(m.valor || '').includes(q)
-    );
-  }, [movements, searchTerm]);
+      );
+    });
+  }, [movements, searchTerm, activeScope, todayIso, selectedDateFilter]);
 
   const totalVisible = useMemo(
     () =>
       filteredMovements.reduce(
-        (sum, m) => sum + (parseFloat(String(m.valor || '0')) || 0),
+        (sum, m) =>
+          sum +
+          (m.tipo === 'S' ? -1 : 1) * (parseFloat(String(m.valor || '0')) || 0),
         0
       ),
     [filteredMovements]
   );
 
-  if (loading) {
+  const visibleRows = filteredMovements.slice(0, visibleLimit);
+  const remainingCount = Math.max(0, filteredMovements.length - visibleRows.length);
+
+  const handleExportCsv = () => {
+    const header = ['Data', 'Historico', 'Carteira/Doc', 'Tipo', 'Valor'];
+    const escapeCell = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const rows = filteredMovements.map((m) => [
+      formatMovementDate(m.data),
+      m.historico || '',
+      m.documento || '',
+      m.tipo === 'E' ? 'Entrada' : 'Saida',
+      String(m.valor || '0').replace('.', ','),
+    ]);
+    const csv = '\uFEFF' + [header, ...rows].map((r) => r.map(escapeCell).join(';')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `extrato-caixa-ispfy-${periodDays}d-${todayIso}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  if (loading && movements.length === 0) {
     return (
-      <SpotlightCard tone="emerald" className="p-5 space-y-4">
+      <SpotlightCard id="extrato-caixa" tone="emerald" className="p-5 space-y-4">
         <Skeleton className="h-6 w-1/3" />
         <Skeleton className="h-[360px] w-full rounded-xl" />
       </SpotlightCard>
@@ -61,29 +139,94 @@ export const CashSummaryReport: React.FC<CashSummaryReportProps> = ({
   }
 
   return (
-    <SpotlightCard tone="emerald" showTopBeam className="p-5 space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <SpotlightCard id="extrato-caixa" tone="emerald" showTopBeam className="p-5 space-y-4">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
           <h3 className="text-base font-bold text-foreground">
-            Extrato de Recebimentos do Caixa (Últimos 30 dias)
+            Extrato de Recebimentos do Caixa (Últimos {periodDays} dias)
           </h3>
           <p className="text-xs text-muted-foreground mt-0.5">
-            {filteredMovements.length} lançamento(s) listado(s) • Subtotal visível:{' '}
+            {filteredMovements.length} lançamento(s) • Subtotal:{' '}
             <strong className="text-emerald-600 dark:text-emerald-400">
-              {BRL.format(totalVisible)}
+              {formatMoney(totalVisible, privacyMode)}
             </strong>
           </p>
         </div>
 
-        <div className="relative w-full sm:w-64">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
-          <Input
-            placeholder="Buscar fatura, operador, doc..."
-            className="pl-9 h-9 text-xs rounded-xl"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-          />
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-full sm:w-60">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
+            <Input
+              placeholder="Buscar fatura, operador, doc..."
+              className="pl-9 pr-8 h-9 text-xs rounded-xl"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+            />
+            {searchTerm && (
+              <button
+                type="button"
+                onClick={() => setSearchTerm('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                title="Limpar busca"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={filteredMovements.length === 0}
+            onClick={handleExportCsv}
+            className="h-9 rounded-xl gap-1.5 text-xs"
+          >
+            <Download className="w-3.5 h-3.5" />
+            CSV
+          </Button>
         </div>
+      </div>
+
+      {/* Filtros Rápidos + Chip de Dia Selecionado no Gráfico */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {(
+          [
+            { id: 'all', label: `Todos (${movements.length})` },
+            { id: 'today', label: `Hoje (${todayCount})` },
+            ...(hasOutflow
+              ? [
+                  { id: 'inflow' as const, label: 'Entradas' },
+                  { id: 'outflow' as const, label: 'Saídas' },
+                ]
+              : []),
+          ] satisfies Array<{ id: ExtratoScopeFilter; label: string }>
+        ).map((pill) => (
+          <button
+            key={pill.id}
+            type="button"
+            onClick={() => setActiveScope(pill.id)}
+            className={`px-3 py-1 rounded-full text-xs font-semibold border transition-colors ${
+              activeScope === pill.id
+                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35'
+                : 'bg-background/60 text-muted-foreground border-border/70 hover:text-foreground'
+            }`}
+          >
+            {pill.label}
+          </button>
+        ))}
+
+        {selectedDateFilter && onClearDateFilter && (
+          <button
+            type="button"
+            onClick={onClearDateFilter}
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-primary/15 text-primary border border-primary/35 hover:bg-primary/20 transition-colors"
+          >
+            <CalendarDays className="w-3 h-3" />
+            Dia {selectedDateFilter}
+            <X className="w-3 h-3" />
+          </button>
+        )}
       </div>
 
       <div className="overflow-x-auto max-h-[460px] overflow-y-auto rounded-xl border border-border/70">
@@ -97,8 +240,8 @@ export const CashSummaryReport: React.FC<CashSummaryReportProps> = ({
             </tr>
           </thead>
           <tbody className="divide-y divide-border/60">
-            {filteredMovements.length > 0 ? (
-              filteredMovements.slice(0, 100).map((m) => (
+            {visibleRows.length > 0 ? (
+              visibleRows.map((m) => (
                 <tr key={m.id} className="hover:bg-muted/40 transition-colors">
                   <td className="px-3.5 py-3 text-muted-foreground font-mono whitespace-nowrap">
                     {formatMovementDate(m.data)}
@@ -108,9 +251,19 @@ export const CashSummaryReport: React.FC<CashSummaryReportProps> = ({
                       <span className="font-semibold text-foreground line-clamp-2">
                         {m.historico}
                       </span>
-                      <span className="text-[11px] text-muted-foreground font-mono">
-                        Doc / Carteira: {m.documento || '—'}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground font-mono">
+                        <span>Doc / Carteira: {m.documento || '—'}</span>
+                        {m.id_cliente && onOpenClient && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenClient(String(m.id_cliente))}
+                            className="inline-flex items-center gap-0.5 text-primary hover:underline font-sans font-semibold"
+                          >
+                            Ver cliente #{m.id_cliente}
+                            <ArrowUpRight className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </td>
                   <td className="px-3.5 py-3">
@@ -132,7 +285,7 @@ export const CashSummaryReport: React.FC<CashSummaryReportProps> = ({
                     }`}
                   >
                     {m.tipo === 'E' ? '+' : '-'}{' '}
-                    {BRL.format(parseFloat(String(m.valor || '0')) || 0)}
+                    {formatMoney(parseFloat(String(m.valor || '0')) || 0, privacyMode)}
                   </td>
                 </tr>
               ))
@@ -146,6 +299,20 @@ export const CashSummaryReport: React.FC<CashSummaryReportProps> = ({
           </tbody>
         </table>
       </div>
+
+      {remainingCount > 0 && (
+        <div className="flex justify-center">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setVisibleLimit((prev) => prev + 100)}
+            className="rounded-xl text-xs"
+          >
+            Mostrar mais lançamentos ({remainingCount} restante{remainingCount > 1 ? 's' : ''})
+          </Button>
+        </div>
+      )}
     </SpotlightCard>
   );
 };

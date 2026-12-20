@@ -376,11 +376,19 @@ function pickRandom<T>(arr: T[]): T {
   return arr[Math.floor(Math.random() * arr.length)];
 }
 
-export function fillTemplate(template: MessageTemplate, data: Record<string, string>): string {
-  let message = template.body;
-  template.variables.forEach(variable => {
+export function fillTemplate(
+  template: MessageTemplate | string,
+  data: Record<string, string>
+): string {
+  let message = typeof template === 'string' ? template : template.body;
+  const keys =
+    typeof template === 'string'
+      ? Object.keys(data)
+      : Array.from(new Set([...template.variables, ...Object.keys(data)]));
+
+  keys.forEach((variable) => {
     const value = data[variable] || '';
-    message = message.replace(new RegExp(`{{${variable}}}`, 'g'), value);
+    message = message.replace(new RegExp(`{{\\s*${variable}\\s*}}`, 'g'), value);
   });
   return message;
 }

@@ -23,13 +23,74 @@ export interface GeminiBlockedMessageParams {
   linkBoleto?: string;     // link de pagamento da fatura mais antiga (quando disponível)
 }
 
+export interface FinancialWalletBreakdownItem {
+  name: string;
+  total: string;
+  sharePercent: number;
+  count: number;
+  today: string;
+}
+
+export interface FinancialDebtorContextItem {
+  nome: string;
+  valor: string;
+  qtdFaturas?: number;
+  maxDaysOverdue?: number;
+  oldestDueDate?: string;
+}
+
 export interface FinancialAnalysisParams {
   inflow: string;
   outflow: string;
   balance: string;
   debtTotal: string;
   period: string;
-  topDebtors: Array<{ nome: string; valor: string }>;
+  selectedWallet?: string;
+  todayRevenue?: string;
+  todayCount?: number;
+  monthRevenue?: string;
+  monthCount?: number;
+  openDueThisMonth?: string;
+  projectedMonthRevenue?: string;
+  monthCollectionRate?: number;
+  dailyAverage?: string;
+  averageTicketPaid?: string;
+  totalOpen?: string;
+  countOpen?: number;
+  countOverdue?: number;
+  overdueClientsCount?: number;
+  activeContractsCount?: number;
+  delinquencyRate?: number;
+  peakDay?: { date: string; value: string };
+  walletsBreakdown?: FinancialWalletBreakdownItem[];
+  topDebtors: FinancialDebtorContextItem[];
+}
+
+export interface FinancialAiInsight {
+  title: string;
+  detail: string;
+  impactLabel: string;
+  priority: 'alta' | 'media' | 'oportunidade';
+}
+
+export interface FinancialAiRecommendedAction {
+  label: string;
+  reason: string;
+  promptSeed: string;
+}
+
+export interface FinancialCopilotBrief {
+  healthScore: number;
+  healthStatus: 'saudavel' | 'atencao' | 'critico';
+  headline: string;
+  insights: FinancialAiInsight[];
+  recommendedActions: FinancialAiRecommendedAction[];
+}
+
+export interface FinancialQaParams {
+  question: string;
+  metricsContext: FinancialAnalysisParams;
+  history?: Array<{ role: 'user' | 'assistant'; content: string }>;
 }
 
 export interface IndividualDebtParams {
@@ -37,10 +98,26 @@ export interface IndividualDebtParams {
   valorOriginal: string;
   diasAtraso: number;
   dataVencimento: string;
+  qtdFaturas?: number;
+  tone?: 'amigavel' | 'acordo' | 'firme';
   linkBoleto?: string;
+  pixCopiaCola?: string;
 }
 
-type CopyTaskType = 'billing' | 'blocked' | 'financial_analysis' | 'individual_debt';
+export interface BulkCampaignParams {
+  objective: string;
+  tone?: 'amigavel' | 'informativo' | 'promocional' | 'urgente';
+  audienceLabel?: string;
+}
+
+type CopyTaskType =
+  | 'billing'
+  | 'blocked'
+  | 'bulk_campaign'
+  | 'financial_analysis'
+  | 'financial_copilot_brief'
+  | 'financial_qa'
+  | 'individual_debt';
 
 async function invokeAiCopy<T extends object>(task: CopyTaskType, payload: T): Promise<string | null> {
   try {
@@ -77,6 +154,51 @@ export async function generateAIBlockedMessage(params: GeminiBlockedMessageParam
  */
 export async function generateFinancialAnalysis(params: FinancialAnalysisParams): Promise<string | null> {
   return invokeAiCopy('financial_analysis', params);
+}
+
+/**
+ * Gera diagnóstico CFO estruturado em JSON para o Copiloto Financeiro.
+ */
+export async function generateFinancialCopilotBrief(
+  params: FinancialAnalysisParams
+): Promise<FinancialCopilotBrief | null> {
+  const raw = await invokeAiCopy('financial_copilot_brief', params);
+  if (!raw) return null;
+  try {
+    const cleaned = raw.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+    const parsed = JSON.parse(cleaned) as Partial<FinancialCopilotBrief>;
+    if (typeof parsed.headline !== 'string' || !Array.isArray(parsed.insights)) {
+      return null;
+    }
+    return {
+      healthScore: Math.max(0, Math.min(100, Number(parsed.healthScore ?? 70) || 70)),
+      healthStatus:
+        parsed.healthStatus === 'saudavel' ||
+        parsed.healthStatus === 'atencao' ||
+        parsed.healthStatus === 'critico'
+          ? parsed.healthStatus
+          : 'atencao',
+      headline: parsed.headline,
+      insights: parsed.insights.slice(0, 4),
+      recommendedActions: Array.isArray(parsed.recommendedActions)
+        ? parsed.recommendedActions.slice(0, 4)
+        : [],
+    };
+  } catch (err) {
+    console.warn('Falha ao parsear JSON do Copiloto Financeiro:', err);
+    return null;
+  }
+}
+
+/**
+ * Responde perguntas estratégicas e simulações sobre os dados atuais do Caixa ISPFY.
+ */
+export async function askFinancialCopilot(params: FinancialQaParams): Promise<string | null> {
+  return invokeAiCopy('financial_qa', params);
+}
+
+export async function generateBulkCampaignCopy(params: BulkCampaignParams): Promise<string | null> {
+  return invokeAiCopy('bulk_campaign', params);
 }
 
 /**

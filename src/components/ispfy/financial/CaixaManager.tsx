@@ -1,11 +1,12 @@
 import React from 'react';
-import { ExternalLink, Landmark, Layers, Wallet } from '@/components/icons';
+import { ExternalLink, Landmark, Layers, RefreshCcw, Wallet } from '@/components/icons';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { SpotlightCard } from '@/components/ui/aceternity';
 import { ispfyService } from '@/services/ispfy/ispfyService';
 import type { ISPFYFinancialCaixaData } from '@/types/ispfy';
+import { formatMoney } from './financialFormatters';
 
 export type EnrichedCaixaAccount = ISPFYFinancialCaixaData & {
   recebidoHoje?: number;
@@ -20,17 +21,20 @@ interface CaixaManagerProps {
   onSelect: (id: string) => void;
   onRefresh: () => void;
   loading: boolean;
+  periodDays?: number;
+  privacyMode?: boolean;
 }
-
-const BRL = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 
 export const CaixaManager: React.FC<CaixaManagerProps> = ({
   accounts,
   selectedId,
   onSelect,
+  onRefresh,
   loading,
+  periodDays = 30,
+  privacyMode = false,
 }) => {
-  const total30dAll = accounts.reduce(
+  const totalPeriodAll = accounts.reduce(
     (sum, acc) => sum + (parseFloat(String(acc.saldo || '0')) || 0),
     0
   );
@@ -46,23 +50,35 @@ export const CaixaManager: React.FC<CaixaManagerProps> = ({
             Carteiras &amp; Caixas (ISPFY)
           </h3>
           <p className="text-[11px] text-muted-foreground mt-0.5">
-            Recebimentos reais consolidados dos últimos 30 dias
+            Recebimentos consolidados ({periodDays} dias)
           </p>
         </div>
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-8 text-xs rounded-xl gap-1"
-          onClick={() =>
-            window.open(ispfyService.getIspfyWebPanelUrl(), '_blank', 'noopener,noreferrer')
-          }
-        >
-          <ExternalLink className="w-3.5 h-3.5" />
-          ISPFY
-        </Button>
+        <div className="flex items-center gap-1.5">
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8 rounded-xl"
+            onClick={onRefresh}
+            disabled={loading}
+            title="Atualizar carteiras"
+          >
+            <RefreshCcw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8 text-xs rounded-xl gap-1"
+            onClick={() =>
+              window.open(ispfyService.getIspfyWebPanelUrl(), '_blank', 'noopener,noreferrer')
+            }
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            ISPFY
+          </Button>
+        </div>
       </div>
 
-      {loading ? (
+      {loading && accounts.length === 0 ? (
         <div className="space-y-2.5">
           <Skeleton className="h-20 w-full rounded-xl" />
           <Skeleton className="h-18 w-full rounded-xl" />
@@ -96,16 +112,16 @@ export const CaixaManager: React.FC<CaixaManagerProps> = ({
                     Todas as Carteiras
                   </p>
                   <p className="text-[11px] text-muted-foreground">
-                    {totalCountAll} recebimento(s) • Hoje: {BRL.format(totalTodayAll)}
+                    {totalCountAll} recebimento(s) • Hoje: {formatMoney(totalTodayAll, privacyMode)}
                   </p>
                 </div>
               </div>
               <div className="text-right shrink-0">
                 <p className="text-sm font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
-                  {BRL.format(total30dAll)}
+                  {formatMoney(totalPeriodAll, privacyMode)}
                 </p>
                 <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                  30 dias
+                  {periodDays} dias
                 </p>
               </div>
             </div>
@@ -118,14 +134,16 @@ export const CaixaManager: React.FC<CaixaManagerProps> = ({
             const label = acc.descricao || `Carteira #${idStr}`;
             const isBank = /efi|banco|inter|sicoob|sicredi|pix|asaas|gerencianet/i.test(label);
             const isActive = acc.ativo !== 'N' && acc.carteiraStatus !== '0';
-            const total30d = parseFloat(String(acc.saldo || '0')) || 0;
+            const walletTotal = parseFloat(String(acc.saldo || '0')) || 0;
+            const sharePercent =
+              totalPeriodAll > 0 ? Math.round((walletTotal / totalPeriodAll) * 100) : 0;
 
             return (
               <button
                 key={idStr}
                 type="button"
                 onClick={() => onSelect(idStr)}
-                className={`w-full text-left p-3.5 rounded-xl border transition-all ${
+                className={`w-full text-left p-3.5 rounded-xl border transition-all space-y-2 ${
                   isSelected
                     ? 'border-primary/60 bg-primary/10 shadow-sm'
                     : 'border-border/70 bg-background/60 dark:bg-white/[0.02] hover:border-primary/35'
@@ -143,7 +161,7 @@ export const CaixaManager: React.FC<CaixaManagerProps> = ({
                       {isBank ? <Landmark className="w-4 h-4" /> : <Wallet className="w-4 h-4" />}
                     </div>
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         <p className="text-sm font-bold text-foreground truncate">{label}</p>
                         {!isActive && (
                           <Badge variant="secondary" className="h-4 px-1 text-[9px]">
@@ -153,18 +171,24 @@ export const CaixaManager: React.FC<CaixaManagerProps> = ({
                       </div>
                       <p className="text-[11px] text-muted-foreground">
                         #{idStr} • {acc.qtdPagamentos || 0} baixa(s) • Hoje:{' '}
-                        {BRL.format(acc.recebidoHoje || 0)}
+                        {formatMoney(acc.recebidoHoje || 0, privacyMode)}
                       </p>
                     </div>
                   </div>
                   <div className="text-right shrink-0">
                     <p className="text-sm font-black text-foreground tabular-nums">
-                      {BRL.format(total30d)}
+                      {formatMoney(walletTotal, privacyMode)}
                     </p>
-                    <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                      30 dias
+                    <p className="text-[10px] font-semibold text-primary tabular-nums">
+                      {sharePercent}% do total
                     </p>
                   </div>
+                </div>
+                <div className="h-1 w-full rounded-full bg-muted overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-primary/75 transition-all duration-500"
+                    style={{ width: `${Math.max(sharePercent, walletTotal > 0 ? 4 : 0)}%` }}
+                  />
                 </div>
               </button>
             );

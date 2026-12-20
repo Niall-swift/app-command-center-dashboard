@@ -22,7 +22,7 @@ import {
   Trash2,
   UserPlus,
   X,
-} from '@/components/icons';
+} from 'lucide-react';
 import { format } from 'date-fns';
 import type { Message } from '@/types/dashboard';
 import { ChatAudioPlayer } from './ChatAudioPlayer';
@@ -732,7 +732,7 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
                 </div>
               )}
               {showCaption && (
-                <p className={`${textSizeClass} leading-relaxed whitespace-pre-wrap break-words`}>
+                <p className={`${textSizeClass} leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]`}>
                   {renderInlineWhatsAppText(captionText, fromMe, highlightQuery, mentionLookup)}
                 </p>
               )}
@@ -769,7 +769,7 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
                 </div>
               </div>
               {showCaption && (
-                <p className={`${textSizeClass} leading-relaxed whitespace-pre-wrap break-words`}>
+                <p className={`${textSizeClass} leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]`}>
                   {renderInlineWhatsAppText(captionText, fromMe, highlightQuery, mentionLookup)}
                 </p>
               )}
@@ -786,7 +786,7 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
                 durationHint={message.mediaDuration}
               />
               {showCaption && (
-                <p className={`${textSizeClass} leading-relaxed whitespace-pre-wrap break-words`}>
+                <p className={`${textSizeClass} leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]`}>
                   {renderInlineWhatsAppText(captionText, fromMe, highlightQuery, mentionLookup)}
                 </p>
               )}
@@ -798,7 +798,7 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
           {message.mediaType === 'document' && message.mediaUrl && (
             <div className="space-y-2">
               <div
-                className={`flex items-center gap-3 p-3 rounded-xl border transition-colors min-w-[235px] sm:min-w-[270px] ${
+                className={`flex items-center gap-3 p-3 rounded-xl border transition-colors w-full max-w-full min-w-0 sm:min-w-[260px] ${
                   fromMe
                     ? 'bg-black/15 border-white/15'
                     : 'bg-secondary/60 border-border/80'
@@ -858,7 +858,7 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
                 </div>
               </div>
               {docCaptionVisible && (
-                <p className={`${textSizeClass} leading-relaxed whitespace-pre-wrap break-words`}>
+                <p className={`${textSizeClass} leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]`}>
                   {renderInlineWhatsAppText(captionText, fromMe, highlightQuery, mentionLookup)}
                 </p>
               )}
@@ -874,7 +874,7 @@ export const ChatMessageContent = React.memo(function ChatMessageContent({
           {/* 5. TEXTO PURO */}
           {(!message.mediaType || !message.mediaUrl) && (
             <>
-              <p className={`${textSizeClass} leading-relaxed whitespace-pre-wrap break-words`}>
+              <p className={`${textSizeClass} leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]`}>
                 {renderInlineWhatsAppText(captionText, fromMe, highlightQuery, mentionLookup)}
               </p>
               {renderExtraMentionChips(message, captionText, fromMe, mentionLookup, 'mt-1.5')}

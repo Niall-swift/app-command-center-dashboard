@@ -1,6 +1,4 @@
-import { motion } from "framer-motion";
-import type { ComponentType, HTMLAttributes, MouseEvent, RefObject } from "react";
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { type ComponentType, type HTMLAttributes, type MouseEvent, type RefObject, forwardRef, useEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
 
 export interface AnimatedIconHandle {
@@ -15,9 +13,77 @@ export interface AnimatedIconProps extends Omit<HTMLAttributes<HTMLSpanElement>,
 
 type MouseHandler = (e: MouseEvent<HTMLSpanElement>) => void;
 
+const INTERACTIVE_PARENT_SELECTOR =
+  'button, a, [role="button"], [data-sidebar="menu-button"]';
+
+interface TriggerEntry {
+  enter: () => void;
+  leave: () => void;
+}
+
+const interactiveIconTargets = new WeakMap<Element, Set<TriggerEntry>>();
+let delegatedListenersAttached = false;
+let activeHoverChain: Element[] = [];
+
+function getInteractiveChain(node: EventTarget | null): Element[] {
+  const chain: Element[] = [];
+  if (!(node instanceof Element)) return chain;
+  let cur: Element | null = node.closest(INTERACTIVE_PARENT_SELECTOR);
+  while (cur) {
+    if (interactiveIconTargets.has(cur)) {
+      chain.push(cur);
+    }
+    cur = cur.parentElement ? cur.parentElement.closest(INTERACTIVE_PARENT_SELECTOR) : null;
+  }
+  return chain;
+}
+
+function ensureDelegatedListeners() {
+  if (delegatedListenersAttached || typeof document === "undefined") return;
+  delegatedListenersAttached = true;
+
+  document.addEventListener(
+    "pointerover",
+    (e) => {
+      if (e.pointerType === "touch") return;
+      if (document.documentElement.dataset.reducedMotion === "true") return;
+      const nextChain = getInteractiveChain(e.target);
+      if (nextChain.length === 0) return;
+
+      for (const target of nextChain) {
+        if (!activeHoverChain.includes(target)) {
+          const entries = interactiveIconTargets.get(target);
+          entries?.forEach((entry) => entry.enter());
+        }
+      }
+      activeHoverChain = Array.from(new Set([...activeHoverChain, ...nextChain]));
+    },
+    { passive: true }
+  );
+
+  document.addEventListener(
+    "pointerout",
+    (e) => {
+      if (activeHoverChain.length === 0) return;
+      const relatedChain = getInteractiveChain(e.relatedTarget);
+      const nextActive: Element[] = [];
+      for (const target of activeHoverChain) {
+        if (relatedChain.includes(target)) {
+          nextActive.push(target);
+        } else {
+          const entries = interactiveIconTargets.get(target);
+          entries?.forEach((entry) => entry.leave());
+        }
+      }
+      activeHoverChain = nextActive;
+    },
+    { passive: true }
+  );
+}
+
 /**
- * Dispara a animação do ícone ao passar o mouse sobre o botão/link pai
- * (ou sobre o próprio ícone caso não esteja dentro de elemento clicável).
+ * Dispara a animação do ícone via 1 listener global delegado quando está dentro
+ * de um controle interativo (button, link, menu), evitando centenas de listeners individuais.
  */
 export function useParentAnimatedTrigger(
   wrapperRef: RefObject<HTMLSpanElement | null>,
@@ -35,23 +101,35 @@ export function useParentAnimatedTrigger(
   useEffect(() => {
     const el = wrapperRef.current;
     if (!el || isSpinning) return;
+    if (typeof document !== "undefined" && document.documentElement.dataset.reducedMotion === "true") {
+      return;
+    }
 
-    const target =
-      el.closest('button, a, [role="button"], [data-sidebar="menu-button"]') || el;
+    const target = el.closest(INTERACTIVE_PARENT_SELECTOR);
+    if (!target) return;
 
-    const handleEnter = () => {
-      enterRef.current({} as MouseEvent<HTMLSpanElement>);
+    ensureDelegatedListeners();
+
+    const entry: TriggerEntry = {
+      enter: () => enterRef.current({} as MouseEvent<HTMLSpanElement>),
+      leave: () => leaveRef.current({} as MouseEvent<HTMLSpanElement>),
     };
-    const handleLeave = () => {
-      leaveRef.current({} as MouseEvent<HTMLSpanElement>);
-    };
 
-    target.addEventListener("mouseenter", handleEnter, { passive: true });
-    target.addEventListener("mouseleave", handleLeave, { passive: true });
+    let set = interactiveIconTargets.get(target);
+    if (!set) {
+      set = new Set();
+      interactiveIconTargets.set(target, set);
+    }
+    set.add(entry);
 
     return () => {
-      target.removeEventListener("mouseenter", handleEnter);
-      target.removeEventListener("mouseleave", handleLeave);
+      const existing = interactiveIconTargets.get(target);
+      if (existing) {
+        existing.delete(entry);
+        if (existing.size === 0) {
+          interactiveIconTargets.delete(target);
+        }
+      }
     };
   }, [wrapperRef, isSpinning]);
 }
@@ -64,66 +142,27 @@ type StaticLucideComponent = ComponentType<{
 }>;
 
 /**
- * Envolve ícones especializados do catálogo Lucide que não existem ainda no lucide-animated.com
- * com a mesma física spring no hover e compatibilidade total com classes Tailwind `w-*` e `h-*`.
+ * Ícones complementares com transição CSS compositor (zero hooks Framer Motion e zero listeners JS).
  */
 export function createAnimatedFallbackIcon(
   IconComponent: StaticLucideComponent,
   displayName: string
 ) {
   const AnimatedFallback = forwardRef<AnimatedIconHandle, AnimatedIconProps>(
-    ({ onMouseEnter, onMouseLeave, className, size, strokeWidth, style, ...props }, ref) => {
-      const wrapperRef = useRef<HTMLSpanElement>(null);
-      const isControlledRef = useRef(false);
-      const [active, setActive] = useState(false);
-
-      useImperativeHandle(ref, () => {
-        isControlledRef.current = true;
-        return {
-          startAnimation: () => setActive(true),
-          stopAnimation: () => setActive(false),
-        };
-      });
-
-      const handleEnter = (e: MouseEvent<HTMLSpanElement>) => {
-        if (isControlledRef.current) {
-          onMouseEnter?.(e);
-        } else {
-          setActive(true);
-        }
-      };
-
-      const handleLeave = (e: MouseEvent<HTMLSpanElement>) => {
-        if (isControlledRef.current) {
-          onMouseLeave?.(e);
-        } else {
-          setActive(false);
-        }
-      };
-
-      useParentAnimatedTrigger(wrapperRef, handleEnter, handleLeave, className);
-
+    ({ className, size, strokeWidth, style, ...props }, _ref) => {
       const isSpinning = typeof className === "string" && className.includes("animate-spin");
 
       return (
-        <motion.span
-          ref={wrapperRef}
+        <span
           data-animated-icon="true"
-          animate={
-            isSpinning
-              ? undefined
-              : active
-              ? { scale: 1.12, y: -0.5 }
-              : { scale: 1, y: 0 }
-          }
-          transition={{ type: "spring", stiffness: 420, damping: 24 }}
+          data-avl-fallback-icon={isSpinning ? undefined : "true"}
           className={cn(
             "inline-flex items-center justify-center shrink-0",
             !size && "size-4 [&>svg]:!w-full [&>svg]:!h-full",
             className
           )}
           style={size ? { width: size, height: size, ...style } : style}
-          {...(props as Record<string, unknown>)}
+          {...props}
         >
           <IconComponent
             size={size}
@@ -131,7 +170,7 @@ export function createAnimatedFallbackIcon(
             className={size ? undefined : "w-full h-full"}
             aria-hidden="true"
           />
-        </motion.span>
+        </span>
       );
     }
   );

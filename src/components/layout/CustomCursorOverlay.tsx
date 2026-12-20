@@ -44,17 +44,10 @@ function detectTargetContext(target: EventTarget | null): {
   }
   if (
     target.closest(
-      'a, button, select, [role="button"], [role="menuitem"], [role="tab"], [role="option"], [data-sidebar="menu-button"], label[for], summary'
+      'a, button, select, [role="button"], [role="menuitem"], [role="tab"], [role="option"], [data-sidebar="menu-button"], label[for], summary, .cursor-pointer'
     )
   ) {
     return { mode: 'pointer', overIframe: false };
-  }
-  const computedCursor = window.getComputedStyle(target).cursor;
-  if (computedCursor === 'pointer') {
-    return { mode: 'pointer', overIframe: false };
-  }
-  if (computedCursor === 'text') {
-    return { mode: 'text', overIframe: false };
   }
   return { mode: 'default', overIframe: false };
 }
@@ -263,10 +256,15 @@ export const CustomCursorOverlay: React.FC = () => {
 
     let lastContext: CursorContextState = 'default';
     let lastIframe = false;
+    let lastVisible = false;
+    let lastTarget: EventTarget | null = null;
 
     const handlePointerMove = (e: PointerEvent) => {
       if (e.pointerType === 'touch') {
-        setVisible(false);
+        if (lastVisible) {
+          lastVisible = false;
+          setVisible(false);
+        }
         return;
       }
       targetPosRef.current.x = e.clientX;
@@ -280,16 +278,22 @@ export const CustomCursorOverlay: React.FC = () => {
         primaryRef.current.style.transform = `translate3d(${e.clientX}px, ${e.clientY}px, 0)`;
       }
 
-      const detected = detectTargetContext(e.target);
-      if (detected.overIframe !== lastIframe) {
-        lastIframe = detected.overIframe;
-        setOverIframe(detected.overIframe);
+      if (e.target !== lastTarget) {
+        lastTarget = e.target;
+        const detected = detectTargetContext(e.target);
+        if (detected.overIframe !== lastIframe) {
+          lastIframe = detected.overIframe;
+          setOverIframe(detected.overIframe);
+        }
+        if (detected.mode !== lastContext) {
+          lastContext = detected.mode;
+          setContextMode(detected.mode);
+        }
       }
-      if (detected.mode !== lastContext) {
-        lastContext = detected.mode;
-        setContextMode(detected.mode);
+      if (!lastVisible) {
+        lastVisible = true;
+        setVisible(true);
       }
-      setVisible(true);
     };
 
     const handlePointerDown = (e: PointerEvent) => {
@@ -306,6 +310,8 @@ export const CustomCursorOverlay: React.FC = () => {
 
     const handlePointerUp = () => setPressed(false);
     const handleMouseLeave = () => {
+      lastVisible = false;
+      lastTarget = null;
       setVisible(false);
       setPressed(false);
     };

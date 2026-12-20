@@ -31,16 +31,29 @@ export interface WhapiBulkRecipient {
     diasAtraso: number;
     linkBoleto: string;
     pixCopiaCola?: string;
+    totalFaturasAtrasadas?: number;
   };
-  allPhones?: string[]; // All phone numbers for this client (for multi-contact sending)
+  allPhones?: string[];
+  contractId?: string;
 }
 
+export type WhapiBulkCadencePreset = 'conservative' | 'balanced' | 'fast';
+
+export interface WhapiBulkOptions {
+  shouldPause?: () => boolean;
+  shouldCancel?: () => boolean;
+  cadencePreset?: WhapiBulkCadencePreset;
+  sendPixCleanBubble?: boolean;
+}
 
 export interface WhapiSendProgress {
   total: number;
   sent: number;
   failed: number;
-  current?: string; // Nome do cliente atual
+  current?: string;
+  status?: 'running' | 'paused' | 'cancelled' | 'done';
+  waitSeconds?: number;
+  etaSeconds?: number;
 }
 
 export interface WhapiSendLog {

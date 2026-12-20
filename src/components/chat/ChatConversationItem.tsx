@@ -1,6 +1,6 @@
 import React from 'react';
 import { format, isToday } from 'date-fns';
-import { Bot, Users } from '@/components/icons';
+import { Bot, Users } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { getChatTagMeta, normalizeChatTags } from '@/config/chatTags';
@@ -42,7 +42,7 @@ const ChatConversationItemInner: React.FC<ChatConversationItemProps> = ({
       {isSelected && (
         <span className="absolute left-0 top-2.5 bottom-2.5 w-1 rounded-r-full bg-primary" />
       )}
-      <div className={`flex items-center ${compact ? 'gap-2.5' : 'gap-3'}`}>
+      <div className={`flex items-center min-w-0 ${compact ? 'gap-2.5' : 'gap-3'}`}>
         {showAvatar && (
           <div className="relative shrink-0">
             <Avatar className={`${compact ? 'h-9 w-9' : 'h-11 w-11'} border-2 border-border shadow-sm`}>

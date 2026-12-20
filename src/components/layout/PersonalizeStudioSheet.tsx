@@ -70,6 +70,7 @@ import {
   useUiPreferences,
 } from '@/contexts/UiPreferencesContext';
 import { SIDEBAR_NAV_GROUPS } from '@/config/sidebarNav';
+import { PAGE_TRANSITION_OPTIONS } from '@/config/pageTransitions';
 import {
   ERROR_SOUND_OPTIONS,
   MENU_CLICK_SOUND_OPTIONS,
@@ -219,6 +220,7 @@ const QUICK_PROFILES = [
       sidebarShowStatusCard: false,
       sidebarShowBadges: false,
       sidebarFlatList: true,
+      sidebarHoverPreview: false,
     },
   },
 ];
@@ -433,7 +435,7 @@ export const PersonalizeStudioSheet: React.FC<PersonalizeStudioSheetProps> = ({
       <Sheet open={open} onOpenChange={onOpenChange}>
         <SheetContent
           side="right"
-          className="w-full sm:max-w-[420px] p-0 flex flex-col bg-card/95 backdrop-blur-2xl border-l border-border/70"
+          className="w-full sm:max-w-[420px] p-0 flex flex-col bg-card/96 backdrop-blur-lg border-l border-border/70"
         >
           <SheetHeader className="px-5 pt-5 pb-3 border-b border-border/60 text-left space-y-3">
             <div className="flex items-center justify-between gap-2 pr-7">
@@ -1435,6 +1437,23 @@ export const PersonalizeStudioSheet: React.FC<PersonalizeStudioSheetProps> = ({
                       }
                     />
                   </label>
+
+                  <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <div>
+                      <p className="text-xs font-medium text-foreground">
+                        Pré-visualização de tela no hover
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        Opcional — abre uma miniatura da tela ao passar o mouse no menu
+                      </p>
+                    </div>
+                    <Switch
+                      checked={preferences.sidebarHoverPreview}
+                      onCheckedChange={(checked) =>
+                        updatePreferences({ sidebarHoverPreview: checked })
+                      }
+                    />
+                  </label>
                 </div>
 
                 {/* Grupos visíveis */}
@@ -2160,6 +2179,37 @@ export const PersonalizeStudioSheet: React.FC<PersonalizeStudioSheetProps> = ({
                     onCheckedChange={(checked) => updatePreferences({ showQuickOsFab: checked })}
                   />
                 </label>
+
+                <div className="space-y-1.5 pt-1">
+                  <span className="text-xs font-medium text-foreground">
+                    Animação na troca de tela
+                  </span>
+                  <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
+                    {PAGE_TRANSITION_OPTIONS.map((opt) => {
+                      const active = preferences.pageTransitionStyle === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => updatePreferences({ pageTransitionStyle: opt.id })}
+                          title={opt.subtitle}
+                          className={`p-2 rounded-xl border text-left transition-all ${
+                            active
+                              ? 'border-primary bg-primary/10 ring-1 ring-primary/30'
+                              : 'border-border/70 bg-background/60 hover:border-primary/40'
+                          }`}
+                        >
+                          <span className="text-[11px] font-bold text-foreground block truncate">
+                            {opt.label}
+                          </span>
+                          <span className="text-[9.5px] text-muted-foreground block mt-0.5 truncate">
+                            {opt.subtitle}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
                 <label className="flex items-center justify-between gap-3 cursor-pointer">
                   <div>

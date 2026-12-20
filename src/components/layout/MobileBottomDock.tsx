@@ -56,7 +56,7 @@ export function MobileBottomDock({ onOpenSearch }: MobileBottomDockProps) {
   return (
     <nav
       aria-label="Navegação rápida mobile"
-      className="md:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 right-3 z-40 rounded-2xl border border-border/80 bg-card/90 backdrop-blur-xl shadow-[0_12px_36px_-8px_rgba(15,23,42,0.35)] dark:shadow-[0_14px_40px_-8px_rgba(0,0,0,0.8)] px-1.5 py-1.5"
+      className="md:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 right-3 z-40 rounded-2xl border border-border/80 bg-card/94 backdrop-blur-md shadow-[0_12px_36px_-8px_rgba(15,23,42,0.35)] dark:shadow-[0_14px_40px_-8px_rgba(0,0,0,0.8)] px-1.5 py-1.5"
     >
       <div
         className="grid gap-1"

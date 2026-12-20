@@ -1,5 +1,6 @@
 
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { motion, useAnimationControls } from 'framer-motion';
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { AppSidebar } from './AppSidebar';
 import { UserMenu } from '../auth/UserMenu';
@@ -26,6 +27,8 @@ import {
   type HeaderStyleMode,
 } from '@/contexts/UiPreferencesContext';
 import { SIDEBAR_NAV_GROUPS } from '@/config/sidebarNav';
+import { ROUTE_INFO } from '@/config/routeMetadata';
+import { getPageTransitionSpec, RouteTransitionContext } from '@/config/pageTransitions';
 import type { StudioSectionId } from './PersonalizeStudioSheet';
 import { useAuth } from '@/contexts/AuthContext';
 
@@ -55,39 +58,6 @@ interface DashboardLayoutProps {
   children: React.ReactNode;
 }
 
-const ROUTE_INFO: Record<string, { title: string; subtitle: string; category?: string }> = {
-  '/': { title: 'Dashboard de Controle', subtitle: 'Visão geral operacional e métricas em tempo real', category: 'Geral' },
-  '/chat': { title: 'Chat de Atendimento', subtitle: 'Atendimento 360°, WhatsApp ao vivo, IA Copiloto e histórico', category: 'Comunicação' },
-  '/whatsapp/bulk': { title: 'Envio em Massa WhatsApp', subtitle: 'Disparo de mensagens em lote, validador Z-API e comunicados', category: 'Comunicação' },
-  '/notifications': { title: 'Notificações Push', subtitle: 'Envio de alertas e notificações para o aplicativo móvel', category: 'Comunicação' },
-  '/requests': { title: 'Solicitações de Usuários', subtitle: 'Gerencie e aprove solicitações pendentes', category: 'Operação' },
-  '/technical-support': { title: 'Suporte Técnico', subtitle: 'Chamados e diagnósticos de suporte técnico', category: 'Operação' },
-  '/network-map': { title: 'Mapa da Rede', subtitle: 'Topologia geográfica, CTOs, SmartOLT e alertas de rompimento', category: 'Rede' },
-  '/analytics': { title: 'Gráficos & BI', subtitle: 'Métricas analíticas e inteligência de dados', category: 'Analytics' },
-  '/bots': { title: 'Central de Automações & Bot', subtitle: 'Bot WhatsApp, Josué IA, Régua PIX, Carência e Sentinela 24h', category: 'Automação' },
-  '/raffle': { title: 'Sorteios PreMix', subtitle: 'Gerenciamento de sorteios gratuitos e premiados', category: 'Engajamento' },
-  '/paid-raffles': { title: 'Sorteios Pagos', subtitle: 'Campanhas de bilhetes e sorteios pagos', category: 'Engajamento' },
-  '/movies': { title: 'Catálogo de Filmes', subtitle: 'Gestão de filmes e acervo do AVL Play', category: 'AVL Play' },
-  '/series': { title: 'Catálogo de Séries', subtitle: 'Episódios e temporadas do AVL Play', category: 'AVL Play' },
-  '/avlplay-analytics': { title: 'Métricas AVL Play', subtitle: 'Audiência e usuários ativos assistindo agora', category: 'AVL Play' },
-  '/rewards-management': { title: 'Gestão de Prêmios', subtitle: 'Catálogo de recompensas disponíveis no app', category: 'Fidelidade' },
-  '/redemption-orders': { title: 'Pedidos de Resgate', subtitle: 'Aprovação e entrega de recompensas resgatadas', category: 'Fidelidade' },
-  '/settings': { title: 'Configurações do Sistema', subtitle: 'Parâmetros de sistema e integrações externas', category: 'Sistema' },
-  '/ispfy/nova-os': { title: 'Nova Ordem de Serviço', subtitle: 'Abertura rápida de chamados técnicos no ISPFY', category: 'ISPFY' },
-  '/ispfy/consulta': { title: 'ISPFY Explorer 360°', subtitle: 'Central completa de clientes, contratos, faturas, PIX, PPPoE, RADIUS, SmartOLT e O.S.', category: 'ISPFY' },
-  '/ispfy/explorer': { title: 'ISPFY Explorer 360°', subtitle: 'Central completa de clientes, contratos, faturas, PIX, PPPoE, RADIUS, SmartOLT e O.S.', category: 'ISPFY' },
-  '/ispfy/web': { title: 'ISPFY Web', subtitle: 'Painel oficial ISPFY integrado ao AVL Control Desktop', category: 'ISPFY' },
-  '/ispfy/auditoria': { title: 'Auditoria de Clientes', subtitle: 'Conferência e validação da base cadastral', category: 'ISPFY' },
-  '/ispfy/regiao': { title: 'Clientes por Bairro e Rua', subtitle: 'Segmentação geográfica por bairro/rua e monitoramento de conexão', category: 'ISPFY' },
-  '/ispfy/inteligencia': { title: 'Central de Inteligência & CTO', subtitle: 'Viabilidade por CTO, sinal óptico preventivo, upgrade Turbo e CSAT', category: 'ISPFY' },
-  '/ispfy/financeiro': { title: 'Financeiro & Caixa', subtitle: 'Fluxo de caixa, inadimplência e contas correntes', category: 'ISPFY' },
-  '/ispfy/tickets': { title: 'Chamados & Tickets', subtitle: 'Gestão de O.S., técnico a caminho e pesquisa CSAT', category: 'ISPFY' },
-  '/ispfy/carencia': { title: 'Robô de Carência', subtitle: 'Liberações temporárias e avisos automáticos D-1', category: 'ISPFY' },
-  '/ispfy/dici': { title: 'Relatório DICI Anatel', subtitle: 'Geração e exportação regulatória de dados', category: 'ISPFY' },
-  '/ispfy/exportar-ativos': { title: 'Exportar Clientes Ativos', subtitle: 'Exportação segmentada para campanhas e cobrança', category: 'ISPFY' },
-  '/ispfy/vencimentos': { title: 'Vencimentos em Massa', subtitle: 'Ajuste e controle de datas de vencimento', category: 'ISPFY' },
-};
-
 export function DashboardLayout({ children }: DashboardLayoutProps) {
   const { resolvedTheme, setTheme } = useTheme();
   const location = useLocation();
@@ -103,8 +73,12 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
   const isChatRoute = location.pathname === '/chat';
   const canAccessChat = canAccessRoute('/chat');
   const [chatEverVisited, setChatEverVisited] = useState(() => isChatRoute && canAccessChat);
+  const chatControls = useAnimationControls();
+  const prevChatActiveRef = useRef(false);
 
   const isIspfyWebRoute = location.pathname === '/ispfy/web';
+  const isNetworkMapRoute = location.pathname === '/network-map';
+  const isViewportLockedRoute = isIspfyWebRoute || isChatRoute || isNetworkMapRoute;
   const canAccessIspfyWeb = canAccessRoute('/ispfy/web');
   const [ispfyWebEverVisited, setIspfyWebEverVisited] = useState(
     () => isIspfyWebRoute && canAccessIspfyWeb
@@ -115,6 +89,23 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
       setChatEverVisited(true);
     }
   }, [isChatRoute, canAccessChat]);
+
+  useEffect(() => {
+    const wasActive = prevChatActiveRef.current;
+    prevChatActiveRef.current = isChatRoute;
+    if (isChatRoute && !wasActive) {
+      const spec = getPageTransitionSpec(
+        preferences.pageTransitionStyle,
+        preferences.reducedMotion
+      );
+      chatControls.set(spec.initial);
+      void chatControls.start({
+        ...spec.animate,
+        transition: spec.transition,
+        transitionEnd: { transform: 'none' },
+      });
+    }
+  }, [isChatRoute, preferences.pageTransitionStyle, preferences.reducedMotion, chatControls]);
 
   useEffect(() => {
     if (isIspfyWebRoute && canAccessIspfyWeb) {
@@ -185,11 +176,11 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
 
   const headerSurfaceByStyle: Record<HeaderStyleMode, string> = {
     modern:
-      'sticky top-0 z-30 shrink-0 bg-background/80 backdrop-blur-xl border-b border-border/55',
+      'sticky top-0 z-30 shrink-0 bg-background/92 backdrop-blur-md border-b border-border/55',
     glass:
-      'sticky top-0 z-30 shrink-0 bg-white/65 dark:bg-slate-950/65 backdrop-blur-2xl border-b border-black/[0.07] dark:border-white/[0.08] shadow-[0_6px_24px_-16px_rgba(15,23,42,0.2)]',
+      'sticky top-0 z-30 shrink-0 bg-white/82 dark:bg-slate-950/82 backdrop-blur-md border-b border-black/[0.07] dark:border-white/[0.08] shadow-[0_6px_24px_-16px_rgba(15,23,42,0.2)]',
     floating:
-      'sticky top-2.5 z-30 shrink-0 mx-3 md:mx-5 mt-2.5 rounded-2xl bg-card/88 backdrop-blur-2xl border border-border/75 shadow-[0_12px_32px_-14px_rgba(15,23,42,0.2)] dark:shadow-[0_14px_34px_-12px_rgba(0,0,0,0.68)]',
+      'sticky top-2.5 z-30 shrink-0 mx-3 md:mx-5 mt-2.5 rounded-2xl bg-card/94 backdrop-blur-md border border-border/75 shadow-[0_12px_32px_-14px_rgba(15,23,42,0.2)] dark:shadow-[0_14px_34px_-12px_rgba(0,0,0,0.68)]',
     minimal:
       'sticky top-0 z-30 shrink-0 bg-background border-b border-border/50',
   };
@@ -205,7 +196,7 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
     >
       <div
         className={`flex w-full bg-background text-foreground transition-colors duration-200 antialiased ${
-          isIspfyWebRoute ? 'h-screen overflow-hidden' : 'min-h-screen'
+          isViewportLockedRoute ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'
         }`}
       >
         <AppSidebar
@@ -214,7 +205,7 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
         />
         <main
           className={`flex-1 flex flex-col min-w-0 avl-canvas-bg ${
-            isIspfyWebRoute ? 'h-screen min-h-0 overflow-hidden' : ''
+            isViewportLockedRoute ? 'h-[100dvh] min-h-0 overflow-hidden' : ''
           }`}
         >
           <header
@@ -238,7 +229,17 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
                   </div>
                 )}
 
-              <div className="min-w-0">
+              <motion.div
+                key={location.pathname}
+                initial={
+                  preferences.reducedMotion || preferences.pageTransitionStyle === 'none'
+                    ? false
+                    : { opacity: 0, y: 4 }
+                }
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                className="min-w-0"
+              >
                 {!preferences.leanMode && !preferences.headerCompact && (
                   <div className="flex items-center gap-1.5 text-[10px] font-semibold text-muted-foreground tracking-wide uppercase">
                     <span className="text-primary font-bold">AVL</span>
@@ -264,7 +265,7 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
                     {currentInfo.subtitle}
                   </p>
                 )}
-              </div>
+              </motion.div>
             </div>
 
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -376,6 +377,8 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
             className={
               isIspfyWebRoute
                 ? 'flex-1 min-h-0 p-2 sm:p-3 flex flex-col min-w-0 overflow-hidden'
+                : isChatRoute || isNetworkMapRoute
+                ? 'flex-1 min-h-0 p-2 sm:p-3 md:p-[var(--avl-main-pad)] pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-[var(--avl-main-pad)] flex flex-col min-w-0 overflow-hidden'
                 : 'flex-1 p-3.5 sm:p-4 md:p-[var(--avl-main-pad)] pb-24 md:pb-[var(--avl-main-pad)] min-w-0 overflow-x-hidden'
             }
           >
@@ -385,22 +388,32 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
               </Suspense>
             )}
             {chatEverVisited && canAccessChat && (
-              <div className={isChatRoute ? 'block' : 'hidden'} aria-hidden={!isChatRoute}>
-                <Suspense
-                  fallback={
-                    <div className="min-h-[50vh] flex items-center justify-center">
-                      <div className="text-center space-y-2">
-                        <div className="animate-spin rounded-full h-7 w-7 border-2 border-primary border-t-transparent mx-auto" />
-                        <p className="text-xs text-muted-foreground font-medium">
-                          Carregando Chat...
-                        </p>
+              <motion.div
+                animate={chatControls}
+                className={
+                  isChatRoute
+                    ? 'flex-1 min-h-0 w-full flex flex-col overflow-hidden'
+                    : 'hidden'
+                }
+                aria-hidden={!isChatRoute}
+              >
+                <RouteTransitionContext.Provider value={true}>
+                  <Suspense
+                    fallback={
+                      <div className="min-h-[50vh] flex items-center justify-center">
+                        <div className="text-center space-y-2">
+                          <div className="animate-spin rounded-full h-7 w-7 border-2 border-primary border-t-transparent mx-auto" />
+                          <p className="text-xs text-muted-foreground font-medium">
+                            Carregando Chat...
+                          </p>
+                        </div>
                       </div>
-                    </div>
-                  }
-                >
-                  <LazyChatKeepAlive isRouteActive={isChatRoute} />
-                </Suspense>
-              </div>
+                    }
+                  >
+                    <LazyChatKeepAlive isRouteActive={isChatRoute} />
+                  </Suspense>
+                </RouteTransitionContext.Provider>
+              </motion.div>
             )}
             {children}
           </div>

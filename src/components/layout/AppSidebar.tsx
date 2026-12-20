@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { useTheme } from 'next-themes';
+import { toast } from 'sonner';
 import {
   AlertTriangle,
   ChevronDown,
@@ -41,6 +42,10 @@ import {
   type SidebarGroupAccent,
   type SidebarNavItem,
 } from '@/config/sidebarNav';
+import {
+  SidebarHoverPreview,
+  type HoveredSidebarPreviewTarget,
+} from './SidebarHoverPreview';
 
 const STORAGE_KEY_GROUPS = 'avl_sidebar_groups_v2';
 const SIDEBAR_AUTO_CLOSE_MS = 15_000;
@@ -77,6 +82,7 @@ function AppSidebarComponent({
   onOpenPersonalizeSidebar,
 }: AppSidebarProps) {
   const location = useLocation();
+  const navigate = useNavigate();
   const { resolvedTheme } = useTheme();
   const { dadosRegiao, rompimentosEmMassa } = useNetworkMonitor();
   const { totalUnreadCount } = useChatNotifications();
@@ -89,7 +95,73 @@ function AppSidebarComponent({
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(loadInitialGroups);
   const [menuQuery, setMenuQuery] = useState('');
   const [isHovered, setIsHovered] = useState(false);
-  const [activityTick, setActivityTick] = useState(0);
+  const autoCloseTimerRef = useRef<number | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<HoveredSidebarPreviewTarget | null>(null);
+
+  const hoverOpenTimerRef = useRef<number | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
+  const previewOpenRef = useRef(false);
+
+  useEffect(() => {
+    previewOpenRef.current = Boolean(previewTarget);
+  }, [previewTarget]);
+
+  const clearPreviewTimers = useCallback(() => {
+    if (hoverOpenTimerRef.current !== null) {
+      window.clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const dismissPreviewNow = useCallback(() => {
+    clearPreviewTimers();
+    setPreviewTarget(null);
+  }, [clearPreviewTimers]);
+
+  const schedulePreviewOpen = useCallback(
+    (item: SidebarNavItem, targetUrl: string, element: HTMLElement) => {
+      void prefetchRoute(item.url);
+      if (isMobile || !preferences.sidebarHoverPreview) return;
+
+      clearPreviewTimers();
+      const rect = element.getBoundingClientRect();
+      const delayMs = previewOpenRef.current ? 55 : 170;
+
+      hoverOpenTimerRef.current = window.setTimeout(() => {
+        setPreviewTarget({
+          item,
+          targetUrl,
+          anchorTop: rect.top,
+          anchorRight: rect.right,
+        });
+      }, delayMs);
+    },
+    [isMobile, preferences.sidebarHoverPreview, clearPreviewTimers]
+  );
+
+  const schedulePreviewClose = useCallback(() => {
+    clearPreviewTimers();
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      setPreviewTarget(null);
+    }, 140);
+  }, [clearPreviewTimers]);
+
+  const cancelPreviewClose = useCallback(() => {
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    dismissPreviewNow();
+  }, [location.pathname, isMobile, preferences.sidebarHoverPreview, dismissPreviewNow]);
+
+  useEffect(() => clearPreviewTimers, [clearPreviewTimers]);
 
   const isSidebarOpen = isMobile ? openMobile : open;
   const isMiniRail =
@@ -106,30 +178,33 @@ function AppSidebarComponent({
     }
   }, [isSidebarOpen]);
 
-  // Fecha/recolhe automaticamente após 15s sem interação quando não fixada
-  useEffect(() => {
+  // Fecha/recolhe automaticamente após 15s sem interação quando não fixada (zero re-render no scroll/clique)
+  const scheduleAutoClose = useCallback(() => {
+    if (autoCloseTimerRef.current !== null) {
+      window.clearTimeout(autoCloseTimerRef.current);
+      autoCloseTimerRef.current = null;
+    }
     if (!isSidebarOpen || isPinned || (!isMobile && isHovered)) {
       return;
     }
-
-    const timerId = window.setTimeout(() => {
+    autoCloseTimerRef.current = window.setTimeout(() => {
       if (isMobile) {
         setOpenMobile(false);
       } else {
         setOpen(false);
       }
     }, SIDEBAR_AUTO_CLOSE_MS);
+  }, [isSidebarOpen, isPinned, isHovered, isMobile, setOpen, setOpenMobile]);
 
-    return () => window.clearTimeout(timerId);
-  }, [
-    isSidebarOpen,
-    isPinned,
-    isHovered,
-    activityTick,
-    isMobile,
-    setOpen,
-    setOpenMobile,
-  ]);
+  useEffect(() => {
+    scheduleAutoClose();
+    return () => {
+      if (autoCloseTimerRef.current !== null) {
+        window.clearTimeout(autoCloseTimerRef.current);
+        autoCloseTimerRef.current = null;
+      }
+    };
+  }, [scheduleAutoClose]);
 
   const togglePinned = () => {
     updatePreferences({ sidebarPinned: !isPinned });
@@ -358,14 +433,19 @@ function AppSidebarComponent({
         <div className="group/nav relative flex items-center">
           <SidebarMenuButton
             asChild
-            tooltip={isMiniRail ? item.title : undefined}
+            tooltip={
+              isMiniRail && !preferences.sidebarHoverPreview ? item.title : undefined
+            }
             className="flex-1"
           >
             <Link
               to={targetUrl}
               state={linkState}
-              onMouseEnter={() => prefetchRoute(item.url)}
-              onFocus={() => prefetchRoute(item.url)}
+              onClick={dismissPreviewNow}
+              onMouseEnter={(e) => schedulePreviewOpen(item, targetUrl, e.currentTarget)}
+              onMouseLeave={schedulePreviewClose}
+              onFocus={(e) => schedulePreviewOpen(item, targetUrl, e.currentTarget)}
+              onBlur={schedulePreviewClose}
               className={`group relative flex items-center font-medium transition-all duration-150 ${rowPaddingClass} ${
                 isActive ? activeTextClass : textNavIdle
               }`}
@@ -460,11 +540,15 @@ function AppSidebarComponent({
         }}
         onMouseLeave={() => {
           if (!isMobile) setIsHovered(false);
+          schedulePreviewClose();
         }}
-        onPointerDown={() => setActivityTick((t) => t + 1)}
-        onWheel={() => setActivityTick((t) => t + 1)}
-        onTouchStart={() => setActivityTick((t) => t + 1)}
-        onKeyDown={() => setActivityTick((t) => t + 1)}
+        onPointerDown={scheduleAutoClose}
+        onWheel={() => {
+          scheduleAutoClose();
+          dismissPreviewNow();
+        }}
+        onTouchStart={scheduleAutoClose}
+        onKeyDown={scheduleAutoClose}
       >
         {/* Aura superior sutil (omitida no estilo minimal) */}
         {preferences.sidebarStyle !== 'minimal' && (
@@ -903,6 +987,39 @@ function AppSidebarComponent({
           )}
         </SidebarFooter>
       </div>
+      {!isMobile && preferences.sidebarHoverPreview && (
+        <SidebarHoverPreview
+          target={previewTarget}
+          isStarred={previewTarget ? favoriteSet.has(previewTarget.item.url) : false}
+          isCurrentRoute={
+            previewTarget
+              ? location.pathname === previewTarget.item.url ||
+                Boolean(
+                  previewTarget.item.matchPrefixes?.some((p) =>
+                    location.pathname.startsWith(p)
+                  )
+                )
+              : false
+          }
+          totalUnreadCount={totalUnreadCount}
+          totalOffline={totalOffline}
+          totalOutages={totalOutages}
+          activeClientName={activeIspfyClient?.nome || activeIspfyClient?.nome_razao || null}
+          onMouseEnterPreview={cancelPreviewClose}
+          onMouseLeavePreview={schedulePreviewClose}
+          onNavigate={(url) => {
+            dismissPreviewNow();
+            navigate(url);
+          }}
+          onDisablePreview={() => {
+            updatePreferences({ sidebarHoverPreview: false });
+            dismissPreviewNow();
+            toast.info(
+              'Janelinhas de prévia desativadas. Você pode reativar em Personalizar → Barra Lateral.'
+            );
+          }}
+        />
+      )}
     </Sidebar>
   );
 }

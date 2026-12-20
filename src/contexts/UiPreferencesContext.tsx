@@ -11,6 +11,7 @@ import { doc, onSnapshot, setDoc } from 'firebase/firestore';
 import { useTheme } from 'next-themes';
 import { db } from '@/config/firebase';
 import { useAuth } from '@/contexts/AuthContext';
+import type { PageTransitionStyle } from '@/config/pageTransitions';
 import {
   playConfiguredMenuClickSound,
   syncRuntimeSoundSettings,
@@ -139,6 +140,7 @@ export interface UiPreferences {
   showQuickOsFab: boolean;
   headerCompactStatus: boolean;
   reducedMotion: boolean;
+  pageTransitionStyle: PageTransitionStyle;
   defaultHomeRoute: string;
   workspaceMode: WorkspaceMode;
   favoriteRoutes: string[];
@@ -168,6 +170,8 @@ export interface UiPreferences {
   sidebarShowStatusCard: boolean;
   sidebarFlatList: boolean;
   sidebarHideUserCard: boolean;
+  sidebarHoverPreview: boolean;
+  sidebarHoverPreviewDefaultOffV2?: boolean;
   hiddenSidebarGroups: string[];
   cursorStyle: CursorStyleMode;
   cursorSize: CursorSizeMode;
@@ -355,6 +359,7 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   showQuickOsFab: true,
   headerCompactStatus: true,
   reducedMotion: false,
+  pageTransitionStyle: 'apple',
   defaultHomeRoute: '/',
   workspaceMode: 'all',
   favoriteRoutes: [],
@@ -384,6 +389,8 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   sidebarShowStatusCard: true,
   sidebarFlatList: false,
   sidebarHideUserCard: false,
+  sidebarHoverPreview: false,
+  sidebarHoverPreviewDefaultOffV2: true,
   hiddenSidebarGroups: [],
   cursorStyle: 'system',
   cursorSize: 'md',
@@ -478,6 +485,13 @@ const VALID_CURSOR_STYLES = new Set<CursorStyleMode>([
   'crosshair',
   'retro',
 ]);
+const VALID_PAGE_TRANSITION_STYLES = new Set<PageTransitionStyle>([
+  'apple',
+  'slide',
+  'zoom',
+  'fade',
+  'none',
+]);
 const VALID_CURSOR_SIZES = new Set<CursorSizeMode>(['sm', 'md', 'lg']);
 const VALID_CURSOR_COLOR_MODES = new Set<CursorColorMode>(['accent', 'custom']);
 const VALID_GROUP_IDS = new Set(['noc', 'atendimento', 'ispfy_financeiro', 'engajamento', 'sistema']);
@@ -490,6 +504,7 @@ function clampPercent(val: unknown, fallback: number): number {
 function sanitizePreferences(raw: unknown): UiPreferences {
   if (!raw || typeof raw !== 'object') return DEFAULT_UI_PREFERENCES;
   const obj = raw as Partial<UiPreferences>;
+  const hasHoverPreviewDefaultOffV2 = obj.sidebarHoverPreviewDefaultOffV2 === true;
 
   const rawCustomUrl = typeof obj.splashCustomBgUrl === 'string' ? obj.splashCustomBgUrl.trim() : '';
   const safeCustomUrl = /^https?:\/\//i.test(rawCustomUrl) ? rawCustomUrl.slice(0, 1024) : '';
@@ -574,6 +589,11 @@ function sanitizePreferences(raw: unknown): UiPreferences {
       typeof obj.reducedMotion === 'boolean'
         ? obj.reducedMotion
         : DEFAULT_UI_PREFERENCES.reducedMotion,
+    pageTransitionStyle:
+      typeof obj.pageTransitionStyle === 'string' &&
+      VALID_PAGE_TRANSITION_STYLES.has(obj.pageTransitionStyle as PageTransitionStyle)
+        ? (obj.pageTransitionStyle as PageTransitionStyle)
+        : DEFAULT_UI_PREFERENCES.pageTransitionStyle,
     defaultHomeRoute: safeHome,
     workspaceMode:
       typeof obj.workspaceMode === 'string' && VALID_MODES.has(obj.workspaceMode as WorkspaceMode)
@@ -683,6 +703,11 @@ function sanitizePreferences(raw: unknown): UiPreferences {
       typeof obj.sidebarHideUserCard === 'boolean'
         ? obj.sidebarHideUserCard
         : DEFAULT_UI_PREFERENCES.sidebarHideUserCard,
+    sidebarHoverPreview:
+      hasHoverPreviewDefaultOffV2 && typeof obj.sidebarHoverPreview === 'boolean'
+        ? obj.sidebarHoverPreview
+        : DEFAULT_UI_PREFERENCES.sidebarHoverPreview,
+    sidebarHoverPreviewDefaultOffV2: true,
     hiddenSidebarGroups: Array.isArray(obj.hiddenSidebarGroups)
       ? Array.from(
           new Set(
@@ -960,7 +985,11 @@ export const UiPreferencesProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const updatePreferences = useCallback(
     (patch: Partial<UiPreferences>) => {
-      const next = sanitizePreferences({ ...prefsRef.current, ...patch });
+      const next = sanitizePreferences({
+        ...prefsRef.current,
+        ...patch,
+        sidebarHoverPreviewDefaultOffV2: true,
+      });
       setPreferences(next);
       persistRemote(next);
     },

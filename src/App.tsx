@@ -1,5 +1,6 @@
 import { Suspense, lazy, useEffect, useRef } from "react";
-import { MotionConfig } from "framer-motion";
+import { MotionConfig, motion } from "framer-motion";
+import { getPageTransitionSpec, RouteTransitionContext } from "./config/pageTransitions";
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -19,6 +20,7 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import QuickOSFab from "./components/ispfy/QuickOSFab";
 import { PwaAppBridge } from "./components/layout/PwaAppBridge";
 import { CustomCursorOverlay } from "./components/layout/CustomCursorOverlay";
+import { warmupPriorityRoutes } from "./config/routePrefetch";
 
 // Code-splitting por rota para reduzir o bundle inicial e acelerar o carregamento do PWA
 const Dashboard = lazy(() => import("./pages/Dashboard"));
@@ -77,8 +79,31 @@ function PageLoader() {
 }
 
 function AnimatedRoutes() {
+  const location = useLocation();
+  const { preferences } = useUiPreferences();
+  const spec = getPageTransitionSpec(preferences.pageTransitionStyle, preferences.reducedMotion);
+  const isFullHeightRoute =
+    location.pathname === "/network-map" || location.pathname === "/ispfy/web";
+
+  // /chat permanece montado via Keep-Alive no DashboardLayout; evitar renderizar um div vazio com altura aqui.
+  if (location.pathname === "/chat") {
+    return null;
+  }
+
   return (
-    <Routes>
+    <RouteTransitionContext.Provider value={true}>
+      <motion.div
+        key={location.pathname}
+        initial={spec.initial}
+        animate={{ ...spec.animate, transitionEnd: { transform: "none" } }}
+        transition={spec.transition}
+        className={
+          isFullHeightRoute
+            ? "w-full flex-1 min-h-0 flex flex-col overflow-hidden"
+            : "w-full"
+        }
+      >
+        <Routes location={location}>
       <Route path="/" element={<Dashboard />} />
       {/* Chat é mantido vivo via Keep-Alive no DashboardLayout para não resetar a conversa ao trocar de tela */}
       <Route path="/chat" element={null} />
@@ -112,7 +137,9 @@ function AnimatedRoutes() {
       <Route path="/rewards-management" element={<RewardsManagement />} />
       <Route path="/redemption-orders" element={<RedemptionOrders />} />
       <Route path="*" element={<NotFound />} />
-    </Routes>
+        </Routes>
+      </motion.div>
+    </RouteTransitionContext.Provider>
   );
 }
 
@@ -185,6 +212,11 @@ function AppContentWithRouterFix() {
       navigate(targetHome, { replace: true });
     }
   }, [user?.uid, location.pathname, preferences.defaultHomeRoute, canAccessRoute, navigate]);
+
+  useEffect(() => {
+    if (!user?.uid) return;
+    return warmupPriorityRoutes(canAccessRoute);
+  }, [user?.uid, canAccessRoute]);
 
   return <AnimatedRoutes />;
 }

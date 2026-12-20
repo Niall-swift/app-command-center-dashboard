@@ -27,12 +27,20 @@ if (admin.apps.length === 0) {
 
 const GEMINI_MODEL = "gemini-2.5-flash";
 
-type CopyTaskType = "billing" | "blocked" | "financial_analysis" | "individual_debt";
+type CopyTaskType =
+  | "billing"
+  | "blocked"
+  | "bulk_campaign"
+  | "financial_analysis"
+  | "financial_copilot_brief"
+  | "financial_qa"
+  | "individual_debt";
 
 interface CopyTaskSpec {
   temperature: number;
   maxOutputTokens: number;
   trimQuotes: boolean;
+  jsonMode?: boolean;
   buildPrompt: (payload: Record<string, any>) => string;
 }
 
@@ -170,37 +178,165 @@ DADOS DO CLIENTE:
 Retorne APENAS a mensagem final formatada.`;
 }
 
-function buildFinancialAnalysisPrompt(params: Record<string, any>): string {
-  const inflow = String(params.inflow || "");
-  const outflow = String(params.outflow || "");
-  const balance = String(params.balance || "");
-  const debtTotal = String(params.debtTotal || "");
-  const period = String(params.period || "");
+function formatFinancialContextBlock(params: Record<string, any>): string {
+  const period = String(params.period || "últimos 30 dias");
+  const selectedWallet = String(params.selectedWallet || "Todas as Carteiras");
+  const inflow = String(params.inflow || "R$ 0,00");
+  const outflow = String(params.outflow || "R$ 0,00");
+  const balance = String(params.balance || inflow);
+  const debtTotal = String(params.debtTotal || "R$ 0,00");
+  const todayRevenue = params.todayRevenue ? String(params.todayRevenue) : undefined;
+  const todayCount = params.todayCount !== undefined ? Number(params.todayCount) : undefined;
+  const monthRevenue = params.monthRevenue ? String(params.monthRevenue) : undefined;
+  const monthCount = params.monthCount !== undefined ? Number(params.monthCount) : undefined;
+  const openDueThisMonth = params.openDueThisMonth ? String(params.openDueThisMonth) : undefined;
+  const projectedMonthRevenue = params.projectedMonthRevenue
+    ? String(params.projectedMonthRevenue)
+    : undefined;
+  const monthCollectionRate =
+    params.monthCollectionRate !== undefined ? Number(params.monthCollectionRate) : undefined;
+  const dailyAverage = params.dailyAverage ? String(params.dailyAverage) : undefined;
+  const averageTicketPaid = params.averageTicketPaid
+    ? String(params.averageTicketPaid)
+    : undefined;
+  const totalOpen = params.totalOpen ? String(params.totalOpen) : undefined;
+  const countOpen = params.countOpen !== undefined ? Number(params.countOpen) : undefined;
+  const countOverdue = params.countOverdue !== undefined ? Number(params.countOverdue) : undefined;
+  const overdueClientsCount =
+    params.overdueClientsCount !== undefined ? Number(params.overdueClientsCount) : undefined;
+  const activeContractsCount =
+    params.activeContractsCount !== undefined ? Number(params.activeContractsCount) : undefined;
+  const delinquencyRate =
+    params.delinquencyRate !== undefined ? Number(params.delinquencyRate) : undefined;
+
+  const wallets = Array.isArray(params.walletsBreakdown) ? params.walletsBreakdown : [];
+  const walletsText =
+    wallets.length > 0
+      ? wallets
+          .map(
+            (w: any) =>
+              `- ${w.name}: ${w.total} (${w.sharePercent ?? 0}% | ${w.count ?? 0} baixas | Hoje: ${w.today || "R$ 0,00"})`
+          )
+          .join("\n")
+      : "- Sem detalhamento por carteira informado";
+
   const topDebtors = Array.isArray(params.topDebtors) ? params.topDebtors : [];
-  const debtorsText = topDebtors
-    .map((d: any) => `- ${d.nome}: *${d.valor}*`)
-    .join("\n");
+  const debtorsText =
+    topDebtors.length > 0
+      ? topDebtors
+          .map((d: any, idx: number) => {
+            const extra: string[] = [];
+            if (d.qtdFaturas) extra.push(`${d.qtdFaturas} fat.`);
+            if (d.maxDaysOverdue !== undefined) extra.push(`${d.maxDaysOverdue}d atraso`);
+            if (d.oldestDueDate) extra.push(`desde ${d.oldestDueDate}`);
+            return `${idx + 1}. ${d.nome}: *${d.valor}*${extra.length ? ` (${extra.join(", ")})` : ""}`;
+          })
+          .join("\n")
+      : "- Nenhum devedor listado";
 
-  return `Você é um consultor financeiro inteligente da AVL Telecom. Analise os seguintes dados financeiros do período de ${period} e gere um resumo humanizado, direto e estratégico para o gestor (Niall).
+  const peakDay = params.peakDay ? `${params.peakDay.date} (${params.peakDay.value})` : undefined;
 
-DADOS:
-- Entradas: *${inflow}*
-- Saídas: *${outflow}*
-- Saldo Líquido: *${balance}*
-- Inadimplência Total: *${debtTotal}*
+  const lines = [
+    `VISÃO SELECIONADA: ${selectedWallet} | Período: ${period}`,
+    `CAIXA NO PERÍODO -> Entradas: *${inflow}* | Saídas registradas: *${outflow}* | Saldo: *${balance}*`,
+  ];
+  if (dailyAverage || averageTicketPaid || peakDay) {
+    lines.push(
+      `RITMO DE CAIXA -> Média diária: ${dailyAverage || "N/D"} | Ticket médio pago: ${averageTicketPaid || "N/D"}${peakDay ? ` | Dia pico: ${peakDay}` : ""}`
+    );
+  }
+  if (monthRevenue || todayRevenue) {
+    lines.push(
+      `MÊS & HOJE -> Recebido Hoje: ${todayRevenue || "N/D"} (${todayCount ?? 0} pgto) | Recebido no Mês: ${monthRevenue || "N/D"} (${monthCount ?? 0} baixas)`
+    );
+  }
+  if (openDueThisMonth || projectedMonthRevenue || monthCollectionRate !== undefined) {
+    lines.push(
+      `PROJEÇÃO DO MÊS -> A vencer/aberto no mês: ${openDueThisMonth || "N/D"} | Taxa recebimento mês: ${monthCollectionRate !== undefined ? `${monthCollectionRate.toFixed(1)}%` : "N/D"} | Projeção ritmo atual fim do mês: ${projectedMonthRevenue || "N/D"}`
+    );
+  }
+  lines.push(
+    `CARTEIRA & INADIMPLÊNCIA -> Total a receber: ${totalOpen || "N/D"} (${countOpen ?? 0} títulos) | Inadimplência vencida: *${debtTotal}* (${countOverdue ?? 0} títulos em ${overdueClientsCount ?? "?"} clientes)${activeContractsCount ? ` | Contratos ativos: ${activeContractsCount} | Taxa inadimplência base: ${delinquencyRate?.toFixed(1) ?? "?"}%` : ""}`
+  );
 
-PRINCIPAIS DEVEDORES CRÍTICOS:
-${debtorsText}
+  return `${lines.join("\n")}\n\nCARTEIRAS BANCÁRIAS:\n${walletsText}\n\nPRINCIPAIS DEVEDORES ATIVOS:\n${debtorsText}`;
+}
 
-REGRAS:
-1. Comece com uma saudação amigável (ex: "Fala, Niall!", "Tudo certo por aí?").
-2. Seja analítico mas humano. Comente se o saldo está positivo ou se a inadimplência está preocupante.
-3. Dê uma sugestão rápida de ação (ex: "Vale focar na cobrança desses top 10 aqui...").
-4. Use emojis moderados para destacar pontos.
-5. Formatação: Use apenas asteriscos simples (*) para negrito no WhatsApp.
-6. Assinatura: "_Análise inteligente gerada por IA._"
+function buildFinancialAnalysisPrompt(params: Record<string, any>): string {
+  const contextBlock = formatFinancialContextBlock(params);
 
-Retorne APENAS o texto da mensagem.`;
+  return `Você é o Diretor Financeiro (CFO) e Consultor Estratégico da AVL Telecom (provedor de internet ISP). Analise os dados REAIS abaixo do ISPFY e entregue um relatório executivo conciso, cirúrgico e acionável para o gestor (Niall) enviar ou ler no WhatsApp.
+
+${contextBlock}
+
+REGRAS ESTRITAS:
+1. Saudação breve e natural ("Fala, Niall!"). Use EXCLUSIVAMENTE os números reais fornecidos acima; NUNCA invente ou chute cifras não informadas.
+2. Estruture em 4 blocos curtos com emojis moderados:
+   - 📊 *Raio-X do Caixa & Ritmo*: comente entradas, média diária, hoje vs mês e distribuição entre carteiras (PIX vs Boleto Próprio se aplicável).
+   - 🎯 *Projeção de Fechamento*: avalie quanto ainda tem em aberto no mês vs ritmo diário.
+   - 🚨 *Risco & Pareto de Inadimplência*: indique o peso dos top inadimplentes sobre a dívida vencida e priorize quem cobrar primeiro (maiores valores x dias em atraso).
+   - ⚡ *Plano de Ação Imediato (Top 3)*: 3 ações práticas e numéricas para as próximas 24-48h.
+3. Formatação WhatsApp: use asteriscos simples (*texto*) para negrito. Sem tabelas Markdown pesadas.
+4. Assinatura final: "_Análise CFO inteligente gerada por IA • AVL Telecom_"
+
+Retorne APENAS o texto final.`;
+}
+
+function buildFinancialCopilotBriefPrompt(params: Record<string, any>): string {
+  const contextBlock = formatFinancialContextBlock(params);
+
+  return `Você é o CFO Digital da AVL Telecom analisando o painel financeiro do ISPFY em tempo real.
+Use EXCLUSIVAMENTE os dados reais abaixo (não invente números ou clientes inexistentes):
+
+${contextBlock}
+
+Retorne UM ÚNICO OBJETO JSON válido, sem markdown, sem crases, exatamente com este schema:
+{
+  "healthScore": number (0 a 100, avaliando saúde de recebimento no mês, ritmo diário e peso da inadimplência sobre a carteira),
+  "healthStatus": "saudavel" | "atencao" | "critico",
+  "headline": string (1 frase executiva direta de até 140 caracteres com o diagnóstico principal),
+  "insights": [
+    {
+      "title": string (título curto, max 42 chars),
+      "detail": string (explicação prática com base nos números reais, max 160 chars),
+      "impactLabel": string (ex: "Pareto 48%", "+R$ 2.100", "EfiBank 71%"),
+      "priority": "alta" | "media" | "oportunidade"
+    }
+  ] (exatamente 3 itens),
+  "recommendedActions": [
+    {
+      "label": string (botão/ação curta, max 38 chars),
+      "reason": string (por quê, max 110 chars),
+      "promptSeed": string (pergunta detalhada que o gestor faria ao CFO IA ao clicar neste card)
+    }
+  ] (exatamente 3 itens)
+}`;
+}
+
+function buildFinancialQaPrompt(params: Record<string, any>): string {
+  const contextBlock = formatFinancialContextBlock(params.metricsContext || params);
+  const question = String(params.question || "").trim();
+  const history = Array.isArray(params.history) ? params.history.slice(-6) : [];
+  const historyBlock =
+    history.length > 0
+      ? `\nHISTÓRICO RECENTE DA CONVERSA:\n${history
+          .map((m: any) => `${m.role === "assistant" ? "CFO IA" : "Gestor"}: ${String(m.content || "")}`)
+          .join("\n")}\n`
+      : "";
+
+  return `Você é o Diretor Financeiro (CFO) com IA da AVL Telecom (provedor de internet fibra). Responda à pergunta do gestor usando SOMENTE os dados reais atuais do ISPFY abaixo. Nunca invente clientes, valores ou datas. Quando fizer contas (metas, porcentagens, cenários de recuperação), mostre a conta de forma simples e objetiva.
+
+DADOS REAIS DO PAINEL NESTE MOMENTO:
+${contextBlock}
+${historyBlock}
+PERGUNTA DO GESTOR:
+"${question}"
+
+DIRETRIZES DE RESPOSTA:
+- Seja direto, prático e orientado a decisão (máximo ~220 palavras, salvo se pedir script/lista detalhada).
+- Se o gestor pedir meta de recuperação, nomeie exatamente os clientes críticos da lista acima com valores e dias em atraso até bater a meta.
+- Se pedir estratégia (acordo, bloqueio, PIX vs boleto, projeção), baseie-se nos números reais de carteiras, média diária e atraso.
+- Use *negrito* simples para números importantes e bullet points limpos.`;
 }
 
 function buildIndividualDebtPrompt(params: Record<string, any>): string {
@@ -208,20 +344,74 @@ function buildIndividualDebtPrompt(params: Record<string, any>): string {
   const valorOriginal = String(params.valorOriginal || "");
   const diasAtraso = Number(params.diasAtraso || 0);
   const dataVencimento = String(params.dataVencimento || "");
+  const qtdFaturas = Number(params.qtdFaturas || 1);
+  const tone = String(params.tone || "amigavel");
   const linkBoleto = params.linkBoleto ? String(params.linkBoleto) : undefined;
+  const pixCopiaCola = params.pixCopiaCola ? String(params.pixCopiaCola) : undefined;
   const primeiroNome = nomeCliente.trim().split(" ")[0] || "Cliente";
 
-  return `Gere uma mensagem de WhatsApp ÚNICA, amigável e descontraída para o cliente ${nomeCliente} que está com uma fatura de *${valorOriginal}* vencida há ${diasAtraso} dias (vencimento em ${dataVencimento}).
+  const toneDirective =
+    tone === "acordo"
+      ? "Tom conciliador e facilitador: ofereça ajuda para negociar ou parcelar e evitar bloqueio da conexão, mantendo cordialidade."
+      : tone === "firme"
+      ? "Tom sério, educado e objetivo (aviso pré-suspensão): deixe claro que há risco de suspensão automática do sinal caso não seja regularizado hoje, mas mantendo respeito."
+      : "Tom muito humano, amigável e leve, como quem manda um recado rápido no WhatsApp ('sabemos que na correria acaba passando batido...').";
+
+  const invoiceInfo =
+    qtdFaturas > 1
+      ? `${qtdFaturas} faturas em aberto totalizando *${valorOriginal}* (a mais antiga venceu em *${dataVencimento}*, há *${diasAtraso}* dias)`
+      : `uma fatura de *${valorOriginal}* vencida em *${dataVencimento}* (há *${diasAtraso}* dias)`;
+
+  const paymentRules: string[] = [];
+  if (pixCopiaCola) {
+    paymentRules.push(`Inclua o código PIX Copia e Cola exatamente sem alterar caracteres:\n${pixCopiaCola}`);
+  }
+  if (linkBoleto) {
+    paymentRules.push(`Inclua o link do boleto/fatura exatamente como enviado: ${linkBoleto}`);
+  }
+
+  return `Gere uma mensagem de WhatsApp ÚNICA para o assinante ${nomeCliente} da AVL Telecom sobre ${invoiceInfo}.
 
 REGRAS:
-1. Tom: Muito humano, use gírias leves se fizer sentido, seja empático (ex: "vimos que o boleto acabou ficando pra trás no corre do dia...").
-2. NUNCA pareça um robô de cobrança padrão.
-3. Use o primeiro nome: ${primeiroNome}.
-4. Obrigatoriamente inclua o valor (*${valorOriginal}*) e a data (*${dataVencimento}*).
-5. Se houver link (${linkBoleto}), inclua-o de forma natural.
-6. A assinatura final deve ser: "_Atenciosamente, Equipe de Sucesso AVL Telecom_".
+1. ${toneDirective}
+2. NUNCA pareça um robô de cobrança genérico.
+3. Comece chamando pelo primeiro nome: ${primeiroNome}.
+4. Obrigatoriamente informe o valor (*${valorOriginal}*) e o vencimento (*${dataVencimento}*).
+5. ${paymentRules.length > 0 ? paymentRules.join("\n6. ") : "Convide o cliente a responder a mensagem caso precise do código PIX ou segunda via."}
+${paymentRules.length > 0 ? "7." : "6."} Assinatura final exata: "_Atenciosamente, Financeiro AVL Telecom_"
 
-Retorne APENAS o texto.`;
+Retorne APENAS o texto da mensagem.`;
+}
+
+function buildBulkCampaignPrompt(params: Record<string, any>): string {
+  const objective = String(params.objective || "").trim();
+  const tone = String(params.tone || "amigavel").trim();
+  const audienceLabel = String(params.audienceLabel || "clientes ativos").trim();
+
+  const toneRule =
+    tone === "urgente"
+      ? "Tom direto, claro e de atenção imediata (ex: manutenção emergencial ou aviso importante), sem alarmismo."
+      : tone === "promocional"
+        ? "Tom convidativo, animado e atrativo, destacando benefício claro sem parecer spam."
+        : tone === "informativo"
+          ? "Tom institucional, limpo, objetivo e confiável."
+          : "Tom caloroso, próximo e humano, com linguagem natural do dia a dia.";
+
+  return `Você é especialista em comunicação WhatsApp da AVL Telecom (provedor de internet fibra).
+Crie UM modelo de comunicado em massa para enviar ao público: ${audienceLabel}.
+
+OBJETIVO DO COMUNICADO:
+"${objective}"
+
+REGRAS ESTRITAS:
+1. ${toneRule}
+2. Use a variável {{primeiro_nome}} na saudação (ex: "{Olá|Oi}, {{primeiro_nome}}!").
+3. Inclua variações leves em SpinTax no formato {opção 1|opção 2} em 2 ou 3 trechos para reduzir risco de bloqueio anti-spam no WhatsApp.
+4. Use formatação simples do WhatsApp (*negrito*) apenas em 1 ou 2 destaques.
+5. Mantenha curto e fácil de ler no celular (3 a 5 blocos curtos).
+6. Finalize com "_Equipe AVL Telecom_".
+
+Retorne APENAS o texto do modelo pronto.`;
 }
 
 const COPY_TASK_SPECS: Record<CopyTaskType, CopyTaskSpec> = {
@@ -237,15 +427,34 @@ const COPY_TASK_SPECS: Record<CopyTaskType, CopyTaskSpec> = {
     trimQuotes: true,
     buildPrompt: buildBlockedPrompt,
   },
+  bulk_campaign: {
+    temperature: 0.75,
+    maxOutputTokens: 900,
+    trimQuotes: true,
+    buildPrompt: buildBulkCampaignPrompt,
+  },
   financial_analysis: {
-    temperature: 0.7,
-    maxOutputTokens: 1000,
+    temperature: 0.55,
+    maxOutputTokens: 1400,
     trimQuotes: false,
     buildPrompt: buildFinancialAnalysisPrompt,
   },
+  financial_copilot_brief: {
+    temperature: 0.3,
+    maxOutputTokens: 1200,
+    trimQuotes: false,
+    jsonMode: true,
+    buildPrompt: buildFinancialCopilotBriefPrompt,
+  },
+  financial_qa: {
+    temperature: 0.45,
+    maxOutputTokens: 1100,
+    trimQuotes: false,
+    buildPrompt: buildFinancialQaPrompt,
+  },
   individual_debt: {
-    temperature: 0.9,
-    maxOutputTokens: 800,
+    temperature: 0.8,
+    maxOutputTokens: 900,
     trimQuotes: false,
     buildPrompt: buildIndividualDebtPrompt,
   },
@@ -280,6 +489,7 @@ export const aiGenerateCopy = functions
           messages: [{ role: "user", content: prompt }],
           temperature: spec.temperature,
           maxTokens: spec.maxOutputTokens,
+          jsonMode: Boolean(spec.jsonMode),
         });
         if (res.content) {
           const text = spec.trimQuotes
@@ -307,6 +517,7 @@ export const aiGenerateCopy = functions
         temperature: spec.temperature,
         topP: 0.95,
         maxOutputTokens: spec.maxOutputTokens,
+        ...(spec.jsonMode ? { responseMimeType: "application/json" } : {}),
       },
     });
 

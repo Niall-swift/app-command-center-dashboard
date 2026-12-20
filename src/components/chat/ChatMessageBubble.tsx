@@ -1,7 +1,7 @@
 import React from 'react';
 import { format, isToday, isYesterday } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
-import { Reply } from '@/components/icons';
+import { Reply } from 'lucide-react';
 import type { Message } from '@/types/dashboard';
 import { ChatMessageContent } from './ChatMessageContent';
 
@@ -81,7 +81,7 @@ const ChatMessageBubbleInner: React.FC<ChatMessageBubbleProps> = ({
         data-msg-id={message.id}
         data-zapi-id={message.zapiMessageId || undefined}
         data-zaap-id={message.zapiZaapId || undefined}
-        className={`group/msg relative flex items-center gap-1.5 ${
+        className={`group/msg relative flex items-center min-w-0 gap-1.5 ${
           message.fromMe ? 'justify-end' : 'justify-start'
         } ${
           message.isPrivate
@@ -109,7 +109,7 @@ const ChatMessageBubbleInner: React.FC<ChatMessageBubbleProps> = ({
         )}
 
         <div
-          className={`group/bubble max-w-[84%] sm:max-w-[74%] rounded-2xl ${
+          className={`group/bubble min-w-0 max-w-[84%] sm:max-w-[74%] rounded-2xl ${
             compactDensity ? 'px-3 py-1.5' : 'px-3.5 py-2.5'
           } shadow-sm relative transition-shadow duration-150 ${
             isHighlighted ? 'ring-2 ring-amber-400 ring-offset-2 ring-offset-background' : ''

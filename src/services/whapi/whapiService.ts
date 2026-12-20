@@ -4,6 +4,8 @@ import type {
   WhapiMessage,
   WhapiResponse,
   WhapiBulkRecipient,
+  WhapiBulkOptions,
+  WhapiBulkCadencePreset,
   WhapiSendProgress,
   WhapiSendLog,
   WhapiGroup,
@@ -123,6 +125,24 @@ export class WhapiService {
     } catch (error) {
       console.error('Erro ao ler progresso do Firebase:', error);
       return null;
+    }
+  }
+
+  async clearProgress(groupId: string): Promise<void> {
+    try {
+      const docRef = doc(db, 'bulk_send_states', groupId);
+      await setDoc(
+        docRef,
+        {
+          lastClientId: null,
+          lastClientName: null,
+          timestamp: Date.now(),
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      );
+    } catch (error) {
+      console.error('Erro ao limpar progresso no Firebase:', error);
     }
   }
 
@@ -628,28 +648,131 @@ export class WhapiService {
     }
   }
 
+  private getCadenceRange(preset: WhapiBulkCadencePreset = 'conservative'): {
+    minItemMs: number;
+    maxItemMs: number;
+    batchEvery: number;
+    minBatchMs: number;
+    maxBatchMs: number;
+    longPauseEvery: number;
+    longPauseMs: number;
+    avgPerMsgSec: number;
+  } {
+    if (preset === 'fast') {
+      return {
+        minItemMs: 10000,
+        maxItemMs: 22000,
+        batchEvery: 20,
+        minBatchMs: 45000,
+        maxBatchMs: 90000,
+        longPauseEvery: 60,
+        longPauseMs: 8 * 60 * 1000,
+        avgPerMsgSec: 20,
+      };
+    }
+    if (preset === 'balanced') {
+      return {
+        minItemMs: 25000,
+        maxItemMs: 65000,
+        batchEvery: 15,
+        minBatchMs: 120000,
+        maxBatchMs: 240000,
+        longPauseEvery: 50,
+        longPauseMs: 15 * 60 * 1000,
+        avgPerMsgSec: 55,
+      };
+    }
+    return {
+      minItemMs: 45000,
+      maxItemMs: 120000,
+      batchEvery: 10,
+      minBatchMs: 180000,
+      maxBatchMs: 480000,
+      longPauseEvery: 50,
+      longPauseMs: 25 * 60 * 1000,
+      avgPerMsgSec: 110,
+    };
+  }
+
+  private async waitInterruptible(
+    totalMs: number,
+    options: WhapiBulkOptions | undefined,
+    onTick: (waitSeconds: number, paused: boolean) => void
+  ): Promise<'ok' | 'cancelled'> {
+    let remainingMs = totalMs;
+    let lastEmitSec = -1;
+
+    while (remainingMs > 0 || options?.shouldPause?.()) {
+      if (options?.shouldCancel?.()) return 'cancelled';
+
+      const isPaused = Boolean(options?.shouldPause?.());
+      const sec = Math.max(0, Math.ceil(remainingMs / 1000));
+      if (isPaused || sec !== lastEmitSec) {
+        lastEmitSec = sec;
+        onTick(sec, isPaused);
+      }
+
+      await this.sleep(500);
+      if (!isPaused) {
+        remainingMs = Math.max(0, remainingMs - 500);
+      }
+    }
+
+    return 'ok';
+  }
+
   async sendBulkMessages(
     recipients: WhapiBulkRecipient[],
     group: string,
     onProgress?: (progress: WhapiSendProgress) => void,
     onLog?: (log: WhapiSendLog) => void,
     onBeforeSend?: (recipient: WhapiBulkRecipient) => Promise<void>,
-    messageOverride?: (recipient: WhapiBulkRecipient) => Promise<string | null>
+    messageOverride?: (recipient: WhapiBulkRecipient) => Promise<string | null>,
+    options?: WhapiBulkOptions
   ): Promise<WhapiSendLog[]> {
     const logs: WhapiSendLog[] = [];
+    const cadence = this.getCadenceRange(options?.cadencePreset ?? 'conservative');
+    const usePixCleanBubble = options?.sendPixCleanBubble !== false;
     let messagesSentInSession = 0;
+    let cancelled = false;
+
+    const estimateEtaSec = (index: number) =>
+      Math.max(0, (recipients.length - index - 1) * cadence.avgPerMsgSec);
 
     for (let i = 0; i < recipients.length; i++) {
+      if (options?.shouldCancel?.()) {
+        cancelled = true;
+        break;
+      }
+
+      if (options?.shouldPause?.()) {
+        const waitPause = await this.waitInterruptible(0, options, (sec, paused) => {
+          onProgress?.({
+            total: recipients.length,
+            sent: i,
+            failed: logs.filter((l) => l.status === 'failed').length,
+            current: paused ? 'Campanha pausada pelo operador' : undefined,
+            status: paused ? 'paused' : 'running',
+            waitSeconds: sec,
+            etaSeconds: estimateEtaSec(i),
+          });
+        });
+        if (waitPause === 'cancelled') {
+          cancelled = true;
+          break;
+        }
+      }
+
       const recipient = recipients[i];
 
-      if (onProgress) {
-        onProgress({
-          total: recipients.length,
-          sent: i,
-          failed: logs.filter((l) => l.status === 'failed').length,
-          current: recipient.nome,
-        });
-      }
+      onProgress?.({
+        total: recipients.length,
+        sent: i,
+        failed: logs.filter((l) => l.status === 'failed').length,
+        current: recipient.nome,
+        status: 'running',
+        etaSeconds: estimateEtaSec(i),
+      });
 
       if (onBeforeSend) {
         try {
@@ -659,8 +782,14 @@ export class WhapiService {
         }
       }
 
-      const linkBoleto =
-        recipient.fatura.linkBoleto || 'Solicite a 2ª via pelo nosso atendimento';
+      const pixCode = recipient.fatura.pixCopiaCola?.trim();
+      const willUsePixCleanBubble = Boolean(
+        usePixCleanBubble && pixCode && group !== 'warmup' && !messageOverride
+      );
+
+      const linkBoleto = willUsePixCleanBubble
+        ? 'O código PIX Copia e Cola será enviado logo abaixo em mensagem separada.'
+        : recipient.fatura.linkBoleto || 'Solicite a 2ª via pelo nosso atendimento';
       const valorFormatado = `R$ ${formatCurrency(recipient.fatura.valor)}`;
       const dataFormatada = formatDate(recipient.fatura.dataVencimento);
 
@@ -692,11 +821,25 @@ export class WhapiService {
       }
 
       const estimatedTypingTime = Math.min(Math.floor(messageBody.length / 5) * 1000, 6000);
-      const result = await this.sendMessage({
-        to: recipient.telefone,
-        body: messageBody,
-        typing_time: estimatedTypingTime,
-      });
+      let result: WhapiResponse;
+
+      if (usePixCleanBubble && pixCode && group !== 'warmup') {
+        const cleanedHeader = messageBody
+          .replace(pixCode, '')
+          .replace(/👇\s*O seu código Pix Copia e Cola[^\n]*\n*/gi, '')
+          .trim();
+        result = await this.sendPixCleanText({
+          to: recipient.telefone,
+          pixCode,
+          message: cleanedHeader || messageBody,
+        });
+      } else {
+        result = await this.sendMessage({
+          to: recipient.telefone,
+          body: messageBody,
+          typing_time: estimatedTypingTime,
+        });
+      }
 
       const log: WhapiSendLog = {
         timestamp: new Date().toISOString(),
@@ -714,51 +857,53 @@ export class WhapiService {
       messagesSentInSession++;
 
       if (i < recipients.length - 1) {
-        if (messagesSentInSession > 0 && messagesSentInSession % 50 === 0) {
-          if (onProgress) {
-            for (let remaining = 30; remaining > 0; remaining--) {
-              onProgress({
-                total: recipients.length,
-                sent: i + 1,
-                failed: logs.filter((l) => l.status === 'failed').length,
-                current: `PAUSA DE SEGURANÇA (30m): ${remaining} minutos restantes...`,
-              });
-              await this.sleep(60000);
-            }
-          } else {
-            await this.sleep(30 * 60 * 1000);
-          }
-        } else if (messagesSentInSession > 0 && messagesSentInSession % 10 === 0) {
-          const minTime = 3 * 60 * 1000;
-          const maxTime = 13 * 60 * 1000;
-          const mediumPause = Math.floor(Math.random() * (maxTime - minTime + 1) + minTime);
-          const minutes = Math.floor(mediumPause / 60000);
-          const seconds = Math.floor((mediumPause % 60000) / 1000);
-          if (onProgress) {
-            onProgress({
-              total: recipients.length,
-              sent: i + 1,
-              failed: logs.filter((l) => l.status === 'failed').length,
-              current: `PAUSA DE LOTE (${minutes}m ${seconds}s)...`,
-            });
-          }
-          await this.sleep(mediumPause);
+        let waitMs: number;
+        let pauseLabel = 'Aguardando intervalo anti-ban';
+
+        if (messagesSentInSession > 0 && messagesSentInSession % cadence.longPauseEvery === 0) {
+          waitMs = cadence.longPauseMs;
+          pauseLabel = 'Pausa longa de segurança anti-ban';
+        } else if (messagesSentInSession > 0 && messagesSentInSession % cadence.batchEvery === 0) {
+          waitMs = Math.floor(
+            Math.random() * (cadence.maxBatchMs - cadence.minBatchMs + 1) + cadence.minBatchMs
+          );
+          pauseLabel = 'Pausa estratégica de lote';
         } else {
-          const minDelay = 1 * 60 * 1000;
-          const maxDelay = 4 * 60 * 1000;
-          const baseDelay = Math.floor(Math.random() * (maxDelay - minDelay + 1) + minDelay);
-          await this.sleep(baseDelay);
+          waitMs = Math.floor(
+            Math.random() * (cadence.maxItemMs - cadence.minItemMs + 1) + cadence.minItemMs
+          );
+        }
+
+        const waitRes = await this.waitInterruptible(waitMs, options, (sec, paused) => {
+          onProgress?.({
+            total: recipients.length,
+            sent: i + 1,
+            failed: logs.filter((l) => l.status === 'failed').length,
+            current: paused
+              ? 'Campanha pausada pelo operador'
+              : `${pauseLabel}: próximo envio em ${sec}s...`,
+            status: paused ? 'paused' : 'running',
+            waitSeconds: sec,
+            etaSeconds: estimateEtaSec(i) + sec,
+          });
+        });
+
+        if (waitRes === 'cancelled') {
+          cancelled = true;
+          break;
         }
       }
     }
 
-    if (onProgress) {
-      onProgress({
-        total: recipients.length,
-        sent: logs.filter((l) => l.status === 'success').length,
-        failed: logs.filter((l) => l.status === 'failed').length,
-      });
-    }
+    onProgress?.({
+      total: recipients.length,
+      sent: logs.length,
+      failed: logs.filter((l) => l.status === 'failed').length,
+      status: cancelled ? 'cancelled' : 'done',
+      current: cancelled ? 'Envio cancelado pelo operador' : 'Campanha finalizada',
+      waitSeconds: 0,
+      etaSeconds: 0,
+    });
 
     return logs;
   }

@@ -660,14 +660,20 @@ export const NetworkMonitorProvider: React.FC<{ children: React.ReactNode }> = (
     []
   );
 
-  // Carga inicial escalonada para não competir com o boot da rota ativa (ex: Chat)
+  // Carga inicial escalonada: prioriza rotas NOC e adia nas demais (ex: Chat) para evitar travamento no boot
   useEffect(() => {
     let componenteMontado = true;
+    const currentPath =
+      typeof window !== 'undefined' ? window.location.pathname : '';
+    const isNocStartupRoute =
+      currentPath === '/' ||
+      currentPath === '/ispfy/regiao' ||
+      currentPath === '/network-map';
 
     const timerConexoes = window.setTimeout(async () => {
       if (!componenteMontado) return;
       await atualizarConexoes(false);
-    }, 1400);
+    }, isNocStartupRoute ? 1400 : 5500);
 
     return () => {
       componenteMontado = false;

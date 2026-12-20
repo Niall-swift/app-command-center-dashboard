@@ -1518,6 +1518,7 @@ class ISPFYService {
     days: number = 30,
     selectedCarteiraId: string = 'ALL'
   ): Promise<{
+    periodDays: number;
     summary: {
       todayRevenue: number;
       todayCount: number;
@@ -1527,6 +1528,14 @@ class ISPFYService {
       countOpen: number;
       totalOverdue: number;
       countOverdue: number;
+      openDueThisMonth: number;
+      monthRunRateProjection: number;
+      monthCollectionRate: number;
+      averageTicketPaid: number;
+      dailyAverage: number;
+      activeContractsCount: number;
+      overdueClientsCount: number;
+      delinquencyRate: number;
     };
     fullSummary: {
       inflow: number;
@@ -1541,7 +1550,17 @@ class ISPFYService {
       carteiraStatus?: string;
     })[];
     movements: ISPFYCashMovementData[];
-    topDebtors: { nome: string; valor: number; id_cliente: string; qtdFaturas?: number }[];
+    topDebtors: {
+      nome: string;
+      valor: number;
+      id_cliente: string;
+      qtdFaturas?: number;
+      oldestDueDate?: string;
+      maxDaysOverdue?: number;
+      oldestFaturaId?: string;
+      linkBoleto?: string;
+      pix?: string;
+    }[];
   }> {
     const today = obterDataLocalIso();
     const firstDayOfMonth = `${today.slice(0, 7)}-01`;
@@ -1652,6 +1671,34 @@ class ISPFYService {
     const trulyOpen = openWalletFiltered.filter((f) => isFaturaEmAberto(f));
     const totalOpen = trulyOpen.reduce((acc, f) => acc + this.extractNominalAmount(f), 0);
 
+    const monthPrefix = today.slice(0, 7);
+    const openDueThisMonth = trulyOpen
+      .filter((f) => String(f.data_vencimento || '').startsWith(monthPrefix))
+      .reduce((acc, f) => acc + this.extractNominalAmount(f), 0);
+
+    const todayDateObj = new Date(`${today}T12:00:00`);
+    const dayOfMonth = Math.max(1, todayDateObj.getDate());
+    const daysInMonth = new Date(
+      todayDateObj.getFullYear(),
+      todayDateObj.getMonth() + 1,
+      0
+    ).getDate();
+    const monthRunRateProjection = Number(
+      ((monthRevenue / dayOfMonth) * daysInMonth).toFixed(2)
+    );
+    const expectedMonthTotal = monthRevenue + openDueThisMonth;
+    const monthCollectionRate =
+      expectedMonthTotal > 0 ? Number(((monthRevenue / expectedMonthTotal) * 100).toFixed(1)) : 100;
+    const averageTicketPaid =
+      periodPaid.length > 0 ? Number((periodInflow / periodPaid.length).toFixed(2)) : 0;
+    const dailyAverage = days > 0 ? Number((periodInflow / Math.max(days, 1)).toFixed(2)) : 0;
+
+    const activeContractsCount = contratosRaw.filter((c) => {
+      const ativo = String(c.contrato_ativo ?? 's').toLowerCase();
+      const st = String(c.status ?? '').toUpperCase();
+      return ativo !== 'n' && st !== 'C' && st !== 'I';
+    }).length;
+
     const contratoMap = new Map<string, ISPFYContratoData>();
     contratosRaw.forEach((c) => {
       if (c.id) contratoMap.set(String(c.id), c);
@@ -1666,29 +1713,74 @@ class ISPFYService {
     });
     const totalOverdue = overdueActive.reduce((acc, f) => acc + this.extractNominalAmount(f), 0);
 
-    // Top 10 Inadimplentes reais
+    const todayNoonMs = todayDateObj.getTime();
+    const diffDaysFromToday = (dueIso: string): number => {
+      const d = new Date(`${dueIso}T12:00:00`).getTime();
+      if (!Number.isFinite(d)) return 0;
+      return Math.max(0, Math.round((todayNoonMs - d) / (1000 * 60 * 60 * 24)));
+    };
+
+    // Top 15 Inadimplentes reais (com atraso real e fatura mais antiga)
     const debtByClient = new Map<
       string,
-      { nome: string; valor: number; id_cliente: string; qtdFaturas: number }
+      {
+        nome: string;
+        valor: number;
+        id_cliente: string;
+        qtdFaturas: number;
+        oldestDueDate?: string;
+        maxDaysOverdue: number;
+        oldestFaturaId?: string;
+        linkBoleto?: string;
+        pix?: string;
+      }
     >();
     for (const fat of overdueActive) {
       const ct = fat.id_contrato ? contratoMap.get(String(fat.id_contrato)) : undefined;
       const cid = String(ct?.id_cliente || fat.id_cliente || '').trim();
       if (!cid) continue;
+      const dueIso = String(fat.data_vencimento || '').split(' ')[0];
+      const daysOver = dueIso ? diffDaysFromToday(dueIso) : 0;
+      const linkCandidate = String(
+        fat.link_getwere || fat.gateway_link || fat.url_boleto || ''
+      ).trim();
+      const pixCandidate = this.extractPixFromInvoiceRecord(fat as Record<string, unknown>);
+
       const cur = debtByClient.get(cid) || {
         nome: `Cliente #${cid}`,
         valor: 0,
         id_cliente: cid,
         qtdFaturas: 0,
+        oldestDueDate: dueIso || undefined,
+        maxDaysOverdue: daysOver,
+        oldestFaturaId: fat.id ? String(fat.id) : undefined,
+        linkBoleto: linkCandidate || undefined,
+        pix: pixCandidate || undefined,
       };
       cur.valor += this.extractNominalAmount(fat);
       cur.qtdFaturas += 1;
+      if (dueIso && (!cur.oldestDueDate || dueIso < cur.oldestDueDate)) {
+        cur.oldestDueDate = dueIso;
+        cur.maxDaysOverdue = daysOver;
+        if (fat.id) cur.oldestFaturaId = String(fat.id);
+        if (linkCandidate) cur.linkBoleto = linkCandidate;
+        if (pixCandidate) cur.pix = pixCandidate;
+      } else {
+        if (!cur.linkBoleto && linkCandidate) cur.linkBoleto = linkCandidate;
+        if (!cur.pix && pixCandidate) cur.pix = pixCandidate;
+      }
       debtByClient.set(cid, cur);
     }
 
+    const overdueClientsCount = debtByClient.size;
+    const delinquencyRate =
+      activeContractsCount > 0
+        ? Number(Math.min(100, (overdueClientsCount / activeContractsCount) * 100).toFixed(1))
+        : 0;
+
     const topDebtorsRaw = Array.from(debtByClient.values())
       .sort((a, b) => b.valor - a.valor)
-      .slice(0, 10);
+      .slice(0, 15);
 
     const topDebtors = await Promise.all(
       topDebtorsRaw.map(async (d) => {
@@ -1702,11 +1794,12 @@ class ISPFYService {
       .sort((a, b) =>
         String(b.data_pagamento || '').localeCompare(String(a.data_pagamento || ''))
       )
-      .slice(0, 150)
+      .slice(0, 300)
       .map((p) => {
         const carteiraLabel = carteiraNomeMap.get(String(p.id_carteira || '')) || `Carteira #${p.id_carteira || '?'}`;
         const operador = p.usuario_recebeu ? ` • Recebido por: ${p.usuario_recebeu}` : '';
         const obs = p.observacoes ? String(p.observacoes).slice(0, 80) : 'Recebimento de fatura';
+        const ct = p.id_contrato ? contratoMap.get(String(p.id_contrato)) : undefined;
         return {
           id: String(p.id || ''),
           id_caixa: String(p.id_carteira || ''),
@@ -1718,10 +1811,12 @@ class ISPFYService {
           carteira_nome: carteiraLabel,
           usuario_recebeu: p.usuario_recebeu || '',
           id_contrato: p.id_contrato || '',
+          id_cliente: ct?.id_cliente ? String(ct.id_cliente) : undefined,
         };
       });
 
     return {
+      periodDays: days,
       summary: {
         todayRevenue,
         todayCount: todayPaid.length,
@@ -1731,6 +1826,14 @@ class ISPFYService {
         countOpen: trulyOpen.length,
         totalOverdue,
         countOverdue: overdueActive.length,
+        openDueThisMonth,
+        monthRunRateProjection,
+        monthCollectionRate,
+        averageTicketPaid,
+        dailyAverage,
+        activeContractsCount,
+        overdueClientsCount,
+        delinquencyRate,
       },
       fullSummary: {
         inflow: periodInflow,
